@@ -12,6 +12,7 @@ enum HudTab: Int, CaseIterable {
     case network = 3
     case more = 4
     case input = 5
+    case p2p = 6
 
     var title: String {
         switch self {
@@ -19,6 +20,7 @@ enum HudTab: Int, CaseIterable {
         case .display: return "显示与画质"
         case .security: return "安全与隐私"
         case .network: return "网络与线路"
+        case .p2p: return "P2P 设置"
         case .more: return "更多设置"
         case .input: return "键鼠与触控"
         }
@@ -37,6 +39,9 @@ protocol ViewerHudActionDelegate: AnyObject {
     func hudDidRequestEnterFloatingPip()
     func hudDidRequestOpenFileTransfer()
     func hudDidRequestSpecialAction(_ action: UInt8)
+    func hudDidToggleAndroidBottomNav(_ enabled: Bool)
+    func hudDidToggleRequireAuth(_ enabled: Bool)
+    func hudDidSwipeFromBottomNav(phase: Int, downX: Double, downY: Double, curX: Double, curY: Double)
     func hudDidRequestDarwinSpotlight()
     func hudDidRequestDarwinAppSwitch()
     func hudDidRequestSyncClipboard()
@@ -261,6 +266,234 @@ private final class ImeCompositionPillView: NSView {
     }
 }
 
+/// Interactive Android bottom navigation bar aligned 1:1 with Android `AndroidBottomNavBar` and Windows `LDQViewerAndroidBottomNav`.
+private final class AndroidBottomNavBarView: NSView {
+    private static let icons: [HudIconId] = [.androidNavRecents, .androidNavHome, .androidNavBack]
+
+    var isViewOnly: Bool = false {
+        didSet {
+            guard isViewOnly != oldValue else { return }
+            if isViewOnly {
+                hoveredIdx = -1
+                pressedIdx = -1
+            }
+            needsDisplay = true
+        }
+    }
+
+    var isLightTheme: Bool = false {
+        didSet {
+            guard isLightTheme != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
+    var onSendAction: ((UInt8) -> Void)?
+    var onSwipeEvent: ((_ phase: Int, _ downX: Double, _ downY: Double, _ curX: Double, _ curY: Double) -> Void)?
+
+    private var hoveredIdx: Int = -1
+    private var pressedIdx: Int = -1
+    private var isDragging: Bool = false
+    private var cancelledClick: Bool = false
+    private var handedOff: Bool = false
+    private var downPoint: NSPoint = .zero
+    private var trackingAreaRef: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = trackingAreaRef {
+            removeTrackingArea(old)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        layer?.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        needsDisplay = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        layer?.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: isViewOnly ? .arrow : .pointingHand)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !isDragging else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let nextHover = (!isViewOnly && bounds.contains(pt))
+            ? hudResolveAndroidBottomNavTabIndex(x: Double(pt.x), barWidth: Double(bounds.width))
+            : -1
+        if nextHover != hoveredIdx {
+            hoveredIdx = nextHover
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        _ = event
+        guard !isDragging else { return }
+        if hoveredIdx != -1 {
+            hoveredIdx = -1
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isViewOnly else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        isDragging = true
+        cancelledClick = false
+        handedOff = false
+        downPoint = pt
+        pressedIdx = hudResolveAndroidBottomNavTabIndex(x: Double(pt.x), barWidth: Double(bounds.width))
+        hoveredIdx = pressedIdx
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDragging, !isViewOnly else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let barW = max(1.0, Double(bounds.width))
+        let barH = max(1.0, Double(bounds.height))
+        if !handedOff {
+            if pt.y < 0 {
+                pressedIdx = -1
+                cancelledClick = true
+                handedOff = true
+                onSwipeEvent?(0, Double(downPoint.x), Double(downPoint.y), Double(downPoint.x), Double(downPoint.y))
+                onSwipeEvent?(1, Double(downPoint.x), Double(downPoint.y), Double(pt.x), Double(pt.y))
+                needsDisplay = true
+            } else {
+                let downIdx = hudResolveAndroidBottomNavTabIndex(x: Double(downPoint.x), barWidth: barW)
+                let curIdx = hudResolveAndroidBottomNavTabIndex(x: Double(pt.x), barWidth: barW)
+                if curIdx != downIdx || Double(pt.y) > barH || abs(pt.x - downPoint.x) > 8.0 {
+                    if pressedIdx != -1 {
+                        pressedIdx = -1
+                        needsDisplay = true
+                    }
+                    cancelledClick = true
+                }
+            }
+        } else {
+            onSwipeEvent?(1, Double(downPoint.x), Double(downPoint.y), Double(pt.x), Double(pt.y))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let barW = max(1.0, Double(bounds.width))
+        let barH = max(1.0, Double(bounds.height))
+        let wasHandedOff = handedOff
+        let wasCancelled = cancelledClick
+        let startPt = downPoint
+        isDragging = false
+        handedOff = false
+        cancelledClick = false
+        pressedIdx = -1
+        if wasHandedOff {
+            onSwipeEvent?(2, Double(startPt.x), Double(startPt.y), Double(pt.x), Double(pt.y))
+        } else if !wasCancelled && !isViewOnly {
+            let downIdx = hudResolveAndroidBottomNavTabIndex(x: Double(startPt.x), barWidth: barW)
+            let curIdx = hudResolveAndroidBottomNavTabIndex(x: Double(pt.x), barWidth: barW)
+            let dist = hypot(Double(pt.x - startPt.x), Double(pt.y - startPt.y))
+            if Double(pt.y) >= 0 && Double(pt.y) <= barH && curIdx == downIdx && dist <= 12.0 {
+                onSendAction?(hudAndroidBottomNavActionForTab(downIdx))
+            }
+        }
+        hoveredIdx = (!isViewOnly && bounds.contains(pt))
+            ? hudResolveAndroidBottomNavTabIndex(x: Double(pt.x), barWidth: barW)
+            : -1
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        _ = dirtyRect
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 2, h > 2 else { return }
+
+        let bgColor = isLightTheme
+            ? NSColor(srgbRed: 248.0 / 255.0, green: 249.0 / 255.0, blue: 251.0 / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 22.0 / 255.0, green: 24.0 / 255.0, blue: 30.0 / 255.0, alpha: 1.0)
+        bgColor.setFill()
+        bounds.fill()
+
+        let borderColor = isLightTheme
+            ? NSColor(srgbRed: 226.0 / 255.0, green: 229.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
+            : NSColor(white: 1.0, alpha: 0.12)
+        borderColor.setFill()
+        NSRect(x: 0, y: 0, width: w, height: 1.0).fill()
+
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let tabW = w / 3.0
+        let padX: CGFloat = 8.0
+        let padY: CGFloat = 4.0
+        for i in 0..<3 {
+            let x0 = tabW * CGFloat(i)
+            let x1 = (i == 2) ? w : (tabW * CGFloat(i + 1))
+            let isPressed = (!isViewOnly && pressedIdx == i)
+            let isHovered = (!isViewOnly && !isPressed && hoveredIdx == i)
+            if isPressed || isHovered {
+                let pillW = max(2.0, (x1 - x0) - padX * 2.0)
+                let pillH = max(2.0, h - padY * 2.0)
+                let pillRect = NSRect(x: x0 + padX, y: padY, width: pillW, height: pillH)
+                let hiColor = isLightTheme
+                    ? NSColor(srgbRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: isPressed ? 0.12 : 0.06)
+                    : NSColor(white: 1.0, alpha: isPressed ? 0.14 : 0.08)
+                hiColor.setFill()
+                NSBezierPath(roundedRect: pillRect, xRadius: 10.0, yRadius: 10.0).fill()
+            }
+            let iconSize: CGFloat = isPressed ? (18.0 * 0.88) : 18.0
+            let iconRect = CGRect(
+                x: (x0 + x1) * 0.5 - iconSize * 0.5,
+                y: h * 0.5 - iconSize * 0.5,
+                width: iconSize,
+                height: iconSize
+            )
+            let color: CGColor
+            if isLightTheme {
+                if isViewOnly {
+                    color = NSColor(srgbRed: 17.0 / 255.0, green: 24.0 / 255.0, blue: 39.0 / 255.0, alpha: 0.32).cgColor
+                } else if isPressed {
+                    color = NSColor(srgbRed: 9.0 / 255.0, green: 9.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0).cgColor
+                } else {
+                    color = NSColor(srgbRed: 17.0 / 255.0, green: 24.0 / 255.0, blue: 39.0 / 255.0, alpha: 0.86).cgColor
+                }
+            } else {
+                if isViewOnly {
+                    color = NSColor(srgbRed: 229.0 / 255.0, green: 231.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.36).cgColor
+                } else if isPressed {
+                    color = NSColor.white.cgColor
+                } else {
+                    color = NSColor(srgbRed: 229.0 / 255.0, green: 231.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.90).cgColor
+                }
+            }
+            HudVectorIcons.draw(Self.icons[i], in: ctx, rect: iconRect, color: color, isFlipped: true)
+        }
+    }
+}
+
 private final class ControlDrawerPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -438,6 +671,8 @@ final class ViewerHudController: NSObject {
     private var themeChoice: String = "follow" // follow | dark | light
     private var androidKeepUnlocked: Bool = false
     private var androidDimScreen: Bool = false
+    private var androidBottomNav: Bool = false
+    var videoFitRectProvider: (() -> AspectFitRect)?
 
     // Collapsible UI states inside subpages
     private var expandResPicker: Bool = false
@@ -472,6 +707,11 @@ final class ViewerHudController: NSObject {
     private var imeSwitchIcon: HudSvgIconView!
     private var imeSwitchTopConstraint: NSLayoutConstraint?
     private var remoteImeShown: Bool = false
+    private var bottomNavBarView: AndroidBottomNavBarView!
+    private var bottomNavLeadingConstraint: NSLayoutConstraint?
+    private var bottomNavTopConstraint: NSLayoutConstraint?
+    private var bottomNavWidthConstraint: NSLayoutConstraint?
+    private var bottomNavHeightConstraint: NSLayoutConstraint?
     private var orbModeConstraints: [NSLayoutConstraint] = []
     private var pillModeConstraints: [NSLayoutConstraint] = []
     private var lastRenderedCompactOrb: Bool?
@@ -554,6 +794,7 @@ final class ViewerHudController: NSObject {
         self.config = config
         self.androidKeepUnlocked = config.isHostAndroid && config.androidKeepUnlocked
         self.androidDimScreen = config.isHostAndroid && config.androidDimScreen
+        self.androidBottomNav = config.isHostAndroid && config.androidBottomNav
         let isLight = config.lightTheme || (config.themeMode?.lowercased() == "light")
         self.palette = isLight ? .light : .dark
         self.themeChoice = (config.themeMode?.isEmpty == false) ? (config.themeMode ?? "follow") : "follow"
@@ -566,6 +807,7 @@ final class ViewerHudController: NSObject {
         overlayView.autoresizingMask = [.width, .height]
 
         buildTransparentNetHud()
+        buildAndroidBottomNavBar()
         buildImeCompositionPill()
         buildBlockingModal()
         buildControlCapsule()
@@ -614,7 +856,9 @@ final class ViewerHudController: NSObject {
         self.config = newConfig
         self.androidKeepUnlocked = newConfig.isHostAndroid && newConfig.androidKeepUnlocked
         self.androidDimScreen = newConfig.isHostAndroid && newConfig.androidDimScreen
+        self.androidBottomNav = newConfig.isHostAndroid && newConfig.androidBottomNav
         syncNetworkDraftFromConfig(force: false)
+        syncBottomNavBar()
         refreshTelemetryUI()
         if rebuildPanelIfOpen && isPanelOpen && changed {
             rebuildCurrentTabBody()
@@ -806,6 +1050,7 @@ final class ViewerHudController: NSObject {
         guard isViewOnly != viewOnly else { return }
         isViewOnly = viewOnly
         syncImeSwitchAppearance()
+        syncBottomNavBar()
         if isPanelOpen && activeTab == .home {
             rebuildCurrentTabBody()
         }
@@ -1185,6 +1430,7 @@ final class ViewerHudController: NSObject {
 
     func layoutOverlaySubviews() {
         updateCapsuleGeometry()
+        syncBottomNavBar()
         syncImeCompositionPill()
         let modalW = CGFloat(hudComputeWaitModalWidth(containerWidth: Double(overlayView.bounds.width)))
         modalCardWidthConstraint?.constant = modalW
@@ -1207,6 +1453,73 @@ final class ViewerHudController: NSObject {
         ])
 
         netHudView = canvas
+    }
+
+    private func buildAndroidBottomNavBar() {
+        let bar = AndroidBottomNavBarView()
+        bar.wantsLayer = true
+        bar.isHidden = true
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.onSendAction = { [weak self] action in
+            self?.delegate?.hudDidRequestSpecialAction(action)
+        }
+        bar.onSwipeEvent = { [weak self] phase, downX, downY, curX, curY in
+            self?.delegate?.hudDidSwipeFromBottomNav(
+                phase: phase,
+                downX: downX,
+                downY: downY,
+                curX: curX,
+                curY: curY
+            )
+        }
+        overlayView.addSubview(bar)
+
+        let lead = bar.leadingAnchor.constraint(equalTo: overlayView.leadingAnchor, constant: 0)
+        let top = bar.topAnchor.constraint(equalTo: overlayView.topAnchor, constant: 0)
+        let w = bar.widthAnchor.constraint(equalToConstant: 360)
+        let h = bar.heightAnchor.constraint(equalToConstant: CGFloat(hudAndroidBottomNavBarHeight))
+        bottomNavLeadingConstraint = lead
+        bottomNavTopConstraint = top
+        bottomNavWidthConstraint = w
+        bottomNavHeightConstraint = h
+        NSLayoutConstraint.activate([lead, top, w, h])
+        bottomNavBarView = bar
+    }
+
+    private var shouldShowBottomNavBar: Bool {
+        let waitHidden: Bool
+        if case .hidden = modalState {
+            waitHidden = true
+        } else {
+            waitHidden = false
+        }
+        return config.isHostAndroid && androidBottomNav && waitHidden
+    }
+
+    private func syncBottomNavBar() {
+        guard bottomNavBarView != nil else { return }
+        bottomNavBarView.isViewOnly = isViewOnly
+        bottomNavBarView.isLightTheme = palette.isLight
+        let show = shouldShowBottomNavBar
+        bottomNavBarView.isHidden = !show
+        guard show else { return }
+
+        let cw = max(1.0, Double(overlayView.bounds.width))
+        let ch = max(1.0, Double(overlayView.bounds.height))
+        let navH = hudAndroidBottomNavBarHeight
+        let fit: AspectFitRect
+        if let provided = videoFitRectProvider?() {
+            fit = provided
+        } else {
+            let availH = max(1.0, ch - (ch > navH + 1.0 ? navH : 0.0))
+            fit = computeAspectFitRect(containerWidth: cw, containerHeight: availH, streamWidth: 1080, streamHeight: 1920)
+        }
+        guard fit.width > 0, fit.height > 0 else { return }
+        let rc = hudComputeAndroidBottomNavRect(fitRectTopDown: fit, navHeight: navH)
+        bottomNavLeadingConstraint?.constant = CGFloat(rc.x)
+        bottomNavTopConstraint?.constant = CGFloat(rc.y)
+        bottomNavWidthConstraint?.constant = CGFloat(rc.width)
+        bottomNavHeightConstraint?.constant = CGFloat(rc.height)
     }
 
     private func buildImeCompositionPill() {
@@ -1771,6 +2084,7 @@ final class ViewerHudController: NSObject {
         drawerView.layer?.backgroundColor = palette.panelSurface.cgColor
         drawerView.layer?.borderColor = palette.panelBorder.cgColor
         drawerHeaderDivider.layer?.backgroundColor = palette.hairlineBorder.cgColor
+        bottomNavBarView?.isLightTheme = palette.isLight
     }
 
     // MARK: - Capsule & Header Synchronization
@@ -1856,6 +2170,7 @@ final class ViewerHudController: NSObject {
         guard imeSwitchCapsule != nil else { return }
         let show = shouldShowImeSwitchCapsule
         imeSwitchCapsule.isHidden = !show
+        syncBottomNavBar()
         guard show else { return }
         let hovered = imeSwitchCapsule.isHovered
         imeSwitchCapsule.layer?.backgroundColor = (hovered ? HudPalette.compactOrbFillHover : HudPalette.compactOrbFill).cgColor
@@ -2445,6 +2760,7 @@ final class ViewerHudController: NSObject {
         case .display: buildDisplayPage()
         case .security: buildSecurityPage()
         case .network: buildNetworkPage()
+        case .p2p: buildP2PPage()
         case .more: buildMorePage()
         case .input: buildInputPage()
         }
@@ -2715,7 +3031,19 @@ final class ViewerHudController: NSObject {
                         on ? SpecialAction.androidDimScreenOn : SpecialAction.androidDimScreenOff
                     )
                 }
-                addDividedRows([keepRow, dimRow], into: stack)
+                let bottomNavRow = HudUiFactory.makeToggleRow(
+                    title: "底部导航按钮",
+                    subtitle: "在画面底部显示安卓导航按钮",
+                    isOn: androidBottomNav,
+                    palette: palette
+                ) { [weak self] on in
+                    guard let self else { return }
+                    self.androidBottomNav = on
+                    self.config.androidBottomNav = on
+                    self.delegate?.hudDidToggleAndroidBottomNav(on)
+                    self.syncBottomNavBar()
+                }
+                addDividedRows([keepRow, dimRow, bottomNavRow], into: stack)
             }
         }
 
@@ -2743,6 +3071,11 @@ final class ViewerHudController: NSObject {
                     }
                 )
             }
+            rows.append(
+                HudNavRowView(title: "P2P 设置", icon: .navP2P, palette: palette) { [weak self] in
+                    self?.navigateTo(.p2p)
+                }
+            )
             rows.append(
                 HudNavRowView(title: "更多设置", icon: .navMore, palette: palette) { [weak self] in
                     self?.navigateTo(.more)
@@ -3280,13 +3613,25 @@ final class ViewerHudController: NSObject {
         let isMacHost = config.isHostDarwin
 
         addCard(paddingH: 12, paddingV: 4) { stack in
+            let authRow = HudUiFactory.makeToggleRow(
+                title: "连接前验证",
+                subtitle: "新建连接（远控、终端、双向文件传输、独立端口映射）前验证 Touch ID 或锁屏密码",
+                isOn: config.requireAuthBeforeConnect,
+                palette: palette
+            ) { [weak self] on in
+                guard let self else { return }
+                self.delegate?.hudDidToggleRequireAuth(on)
+                // Revert visual toggle until Go backend verifies and pushes authoritative stream_config.
+                self.rebuildCurrentTabBody(preserveScroll: true)
+            }
+
             if config.isHostAndroid {
                 let lbl = HudUiFactory.makeWrappingLabel(
                     "Android 被控端的远程控制权限与指点模式由手机端在「本机被控服务」页面统一控制",
                     size: 12,
                     color: palette.textMuted
                 )
-                stack.addArrangedSubview(lbl)
+                addDividedRows([authRow, lbl], into: stack)
                 return
             }
             if !isStream {
@@ -3295,7 +3640,7 @@ final class ViewerHudController: NSObject {
                     size: 12,
                     color: palette.textMuted
                 )
-                stack.addArrangedSubview(lbl)
+                addDividedRows([authRow, lbl], into: stack)
                 return
             }
 
@@ -3329,7 +3674,7 @@ final class ViewerHudController: NSObject {
                 self.delegate?.hudDidUpdateConfig(self.config, sendToRemote: true, saveToBridge: true)
             }
 
-            addDividedRows([privRow, lockRow], into: stack)
+            addDividedRows([authRow, privRow, lockRow], into: stack)
         }
     }
 
@@ -3581,21 +3926,6 @@ final class ViewerHudController: NSObject {
             }
             stack.addArrangedSubview(autoSwRow)
             autoSwRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-
-            let aggRow = HudUiFactory.makeToggleRow(
-                title: "自动切换强力P2P打洞",
-                subtitle: "常规打洞失败时自动尝试多端口并发打洞，成功率更高但耗时略长",
-                isOn: config.aggressivePunch,
-                palette: palette
-            ) { [weak self] on in
-                guard let self else { return }
-                self.config.aggressivePunch = on
-                self.delegate?.hudDidRequestApplyNetworkConfig(
-                    ViewerNetworkConfigUpdate(reconnectNow: false, aggressivePunch: on)
-                )
-            }
-            stack.addArrangedSubview(aggRow)
-            aggRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
 
         // 4. 中转节点 multi-select chip selector (matches Android RelayPoolChipSelector)
@@ -3739,6 +4069,8 @@ final class ViewerHudController: NSObject {
                 transportMode: self.draftTransportMode,
                 autoSwitchRelay: self.config.autoSwitchRelay,
                 aggressivePunch: self.config.aggressivePunch,
+                idlePrewarmMode: self.config.idlePrewarmMode,
+                punchStrength: self.config.punchStrength,
                 relayPoolIds: self.draftRelayPoolIds
             )
             self.networkDraftDirty = false
@@ -4568,6 +4900,110 @@ final class ViewerHudController: NSObject {
             liveMetricValueLabels[i].stringValue = values[i]
             liveMetricValueLabels[i].textColor = alertFlags[i] ? palette.statusDanger : palette.textPrimary
             liveMetricDetailLabels[i].stringValue = details[i]
+        }
+    }
+
+    // MARK: - PAGE 6: P2P 设置
+
+    private func buildP2PPage() {
+        let rawPrewarm = config.idlePrewarmMode.isEmpty ? "lan" : config.idlePrewarmMode
+        let curPrewarm = (rawPrewarm == "light") ? "lan" : rawPrewarm
+        let rawStrength = config.punchStrength.isEmpty
+            ? (config.aggressivePunch ? "auto" : "gentle")
+            : config.punchStrength
+        let curStrength = (rawStrength == "standard") ? "gentle" : rawStrength
+        let isP2PMode = (config.transportMode.isEmpty || config.transportMode == "P2P_FIRST")
+
+        addCard(paddingH: 12, paddingV: 10) { stack in
+            if !isP2PMode {
+                let notice = HudUiFactory.makeWrappingLabel(
+                    "当前传输模式非「UDP P2P」，以下 P2P 策略仅在「P2P 直连」模式下生效。",
+                    size: 11.5,
+                    color: palette.statusWarning
+                )
+                stack.addArrangedSubview(notice)
+                notice.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+
+            let preTitle = HudUiFactory.makeLabel("预热策略", size: 13, weight: .medium, color: palette.textPrimary)
+            stack.addArrangedSubview(preTitle)
+            preTitle.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            let preOptions: [(String, String, String)] = [
+                ("off", "关闭", "未远控时不建立后台长连接或预打洞，用到时再建立连接或打洞"),
+                ("lan", "仅局域网", "在局域网或虚拟局域网内自动建立后台长连接，不在公网建立新连接或预打洞"),
+                ("full", "完整", "自动建立后台长连接或预打洞"),
+            ]
+            let preBar = HudSegmentedBar(
+                options: preOptions.map { val, title, _ in
+                    HudSegmentedBar.Option(title: title, selected: curPrewarm == val) { [weak self] in
+                        guard let self else { return }
+                        self.config.idlePrewarmMode = val
+                        self.delegate?.hudDidRequestApplyNetworkConfig(
+                            ViewerNetworkConfigUpdate(reconnectNow: false, idlePrewarmMode: val)
+                        )
+                        self.rebuildCurrentTabBody()
+                    }
+                },
+                palette: palette
+            )
+            stack.addArrangedSubview(preBar)
+            preBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            for (val, title, desc) in preOptions {
+                let selected = (curPrewarm == val)
+                let hint = HudUiFactory.makeWrappingLabel(
+                    "\(title)：\(desc)",
+                    size: 11,
+                    weight: selected ? .medium : .regular,
+                    color: selected ? palette.textPrimary : palette.textMuted
+                )
+                stack.addArrangedSubview(hint)
+                hint.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+
+            let div = HudUiFactory.makeDivider(palette: palette)
+            stack.addArrangedSubview(div)
+            div.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            let strTitle = HudUiFactory.makeLabel("打洞能力", size: 13, weight: .medium, color: palette.textPrimary)
+            stack.addArrangedSubview(strTitle)
+            strTitle.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            let strOptions: [(String, String, String)] = [
+                ("auto", "自动", "公网 IPv6 优先，蜂窝流量禁用强力打洞，否则自动强力打洞"),
+                ("gentle", "温和", "低速率小范围发包打洞，不自动升级强力打洞"),
+                ("aggressive", "强力", "先尝试温和打洞，失败后自动升级为强力打洞"),
+            ]
+            let strBar = HudSegmentedBar(
+                options: strOptions.map { val, title, _ in
+                    HudSegmentedBar.Option(title: title, selected: curStrength == val) { [weak self] in
+                        guard let self else { return }
+                        let agg = (val != "gentle")
+                        self.config.punchStrength = val
+                        self.config.aggressivePunch = agg
+                        self.delegate?.hudDidRequestApplyNetworkConfig(
+                            ViewerNetworkConfigUpdate(reconnectNow: false, aggressivePunch: agg, punchStrength: val)
+                        )
+                        self.rebuildCurrentTabBody()
+                    }
+                },
+                palette: palette
+            )
+            stack.addArrangedSubview(strBar)
+            strBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            for (val, title, desc) in strOptions {
+                let selected = (curStrength == val)
+                let hint = HudUiFactory.makeWrappingLabel(
+                    "\(title)：\(desc)",
+                    size: 11,
+                    weight: selected ? .medium : .regular,
+                    color: selected ? palette.textPrimary : palette.textMuted
+                )
+                stack.addArrangedSubview(hint)
+                hint.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
         }
     }
 

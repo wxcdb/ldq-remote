@@ -206,12 +206,21 @@ struct D2DContext {
   bool ok = false;
   int ownerRefs = 0;
   std::wstring preferredUiFont;
-  std::array<ComPtr<ID2D1PathGeometry>, 20> svgIconCache;
+  struct CachedSvgIcon {
+    ComPtr<ID2D1PathGeometry> strokeGeom;
+    ComPtr<ID2D1PathGeometry> fillGeom;
+    float strokeWidth = 0.0f;
+  };
+  std::array<CachedSvgIcon, 24> svgIconCache;
+  ComPtr<ID2D1StrokeStyle> roundStrokeStyle;
 
   void clearSvgCache() {
     for (auto& g : svgIconCache) {
-      g.Reset();
+      g.strokeGeom.Reset();
+      g.fillGeom.Reset();
+      g.strokeWidth = 0.0f;
     }
+    roundStrokeStyle.Reset();
   }
 
   bool init() {
@@ -523,6 +532,34 @@ struct LayeredRenderSurface {
     DeleteDC(memDc);
     ReleaseDC(nullptr, screenDc);
   }
+
+  bool commitToBuffer(std::vector<uint8_t>& outBgra) {
+    outBgra.clear();
+    if (!rt || !wicBmp || width <= 0 || height <= 0) return false;
+    if (FAILED(rt->EndDraw())) return false;
+    rt.Reset();
+
+    WICRect lockRc{0, 0, width, height};
+    ComPtr<IWICBitmapLock> lock;
+    if (FAILED(wicBmp->Lock(&lockRc, WICBitmapLockRead, &lock)) || !lock) return false;
+    UINT stride = 0;
+    UINT bufSize = 0;
+    BYTE* src = nullptr;
+    if (FAILED(lock->GetStride(&stride)) || FAILED(lock->GetDataPointer(&bufSize, &src)) || !src) return false;
+
+    const UINT dstStride = static_cast<UINT>(width) * 4U;
+    outBgra.resize(static_cast<size_t>(dstStride) * static_cast<size_t>(height));
+    if (stride == dstStride) {
+      std::memcpy(outBgra.data(), src, outBgra.size());
+    } else {
+      for (int row = 0; row < height; ++row) {
+        std::memcpy(outBgra.data() + static_cast<size_t>(row) * dstStride,
+                    src + static_cast<size_t>(row) * stride,
+                    dstStride);
+      }
+    }
+    return true;
+  }
 };
 
 std::string queryActiveWindowsNetworkLabel() {
@@ -595,6 +632,10 @@ enum HeroIconId {
   kIconPip = 15,
   kIconRotateScreen = 16,
   kIconViewOnly = 17,
+  kIconAndroidNavRecents = 18,
+  kIconAndroidNavHome = 19,
+  kIconAndroidNavBack = 20,
+  kIconNavP2P = 21,
 };
 
 constexpr UINT_PTR kTimerFloatingAutoHide = 41;
@@ -795,8 +836,8 @@ bool appendSvgPathToSink(const char* d, ID2D1GeometrySink* sink) {
   return true;
 }
 
-template <size_t N>
-ComPtr<ID2D1PathGeometry> buildCachedSvgGeometry(const char* const (&paths)[N]) {
+ComPtr<ID2D1PathGeometry> buildCachedSvgGeometry(const char* const* paths, size_t count) {
+  if (!paths || count == 0) return nullptr;
   D2DContext& ctx = getD2D();
   if (!ctx.init() || !ctx.d2dFactory) return nullptr;
   ComPtr<ID2D1PathGeometry> geom;
@@ -804,7 +845,7 @@ ComPtr<ID2D1PathGeometry> buildCachedSvgGeometry(const char* const (&paths)[N]) 
   ComPtr<ID2D1GeometrySink> sink;
   if (FAILED(geom->Open(&sink)) || !sink) return nullptr;
   sink->SetFillMode(D2D1_FILL_MODE_WINDING);
-  for (size_t i = 0; i < N; ++i) {
+  for (size_t i = 0; i < count; ++i) {
     if (!appendSvgPathToSink(paths[i], sink.Get())) {
       sink->Close();
       return nullptr;
@@ -814,134 +855,97 @@ ComPtr<ID2D1PathGeometry> buildCachedSvgGeometry(const char* const (&paths)[N]) 
   return geom;
 }
 
-ID2D1PathGeometry* resolveHeroSvgGeometry(int iconId, float& outOptScale) {
-  outOptScale = 1.0f;
+const D2DContext::CachedSvgIcon* resolveHeroSvgIcon(int iconId) {
   D2DContext& ctx = getD2D();
   if (iconId <= 0 || static_cast<size_t>(iconId) >= ctx.svgIconCache.size()) return nullptr;
-  auto& cached = ctx.svgIconCache[static_cast<size_t>(iconId)];
+  const SvgStrokeIconSpec* spec = nullptr;
   switch (iconId) {
-    case kIconPower:
-      outOptScale = 0.94f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsPower);
-      return cached.Get();
-    case kIconFullscreen:
-      outOptScale = 1.40f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsFullscreen);
-      return cached.Get();
-    case kIconAudioOn:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsAudioOn);
-      return cached.Get();
-    case kIconAudioOff:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsAudioSpeakerOnly);
-      return cached.Get();
+    case kIconPower: spec = &kSvgIconPower; break;
+    case kIconFullscreen: spec = &kSvgIconFullscreen; break;
+    case kIconAudioOn: spec = &kSvgIconAudioOn; break;
+    case kIconAudioOff: spec = &kSvgIconAudioOff; break;
     case kIconRefresh:
-    case kIconReconnect:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsRefresh);
-      return cached.Get();
-    case kIconKey:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsKeyboard);
-      return cached.Get();
-    case kIconControlPanel:
-      outOptScale = 1.08f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsControlPanel);
-      return cached.Get();
-    case kIconNavDisplay:
-      outOptScale = 0.92f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavDisplay);
-      return cached.Get();
-    case kIconNavInput:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavInput);
-      return cached.Get();
-    case kIconNavSecurity:
-      outOptScale = 0.94f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavSecurity);
-      return cached.Get();
-    case kIconNavNetwork:
-      outOptScale = 0.96f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavNetwork);
-      return cached.Get();
-    case kIconNavFiles:
-      outOptScale = 0.96f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavFiles);
-      return cached.Get();
-    case kIconNavMore:
-      outOptScale = 1.02f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsNavMore);
-      return cached.Get();
-    case kIconPip:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsPip);
-      return cached.Get();
-    case kIconRotateScreen:
-      outOptScale = 0.96f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsRotateScreen);
-      return cached.Get();
-    case kIconViewOnly:
-      outOptScale = 1.00f;
-      if (!cached) cached = buildCachedSvgGeometry(kSvgPathsViewOnly);
-      return cached.Get();
-    default:
-      return nullptr;
+    case kIconReconnect: spec = &kSvgIconRefresh; break;
+    case kIconKey: spec = &kSvgIconKeyboard; break;
+    case kIconControlPanel: spec = &kSvgIconControlPanel; break;
+    case kIconNavDisplay: spec = &kSvgIconNavDisplay; break;
+    case kIconNavInput: spec = &kSvgIconNavInput; break;
+    case kIconNavSecurity: spec = &kSvgIconNavSecurity; break;
+    case kIconNavNetwork: spec = &kSvgIconNavNetwork; break;
+    case kIconNavFiles: spec = &kSvgIconNavFiles; break;
+    case kIconNavP2P: spec = &kSvgIconNavP2P; break;
+    case kIconNavMore: spec = &kSvgIconNavMore; break;
+    case kIconPip: spec = &kSvgIconPip; break;
+    case kIconRotateScreen: spec = &kSvgIconRotateScreen; break;
+    case kIconViewOnly: spec = &kSvgIconViewOnly; break;
+    case kIconAndroidNavRecents: spec = &kSvgIconAndroidNavRecents; break;
+    case kIconAndroidNavHome: spec = &kSvgIconAndroidNavHome; break;
+    case kIconAndroidNavBack: spec = &kSvgIconAndroidNavBack; break;
+    default: return nullptr;
   }
+  auto& cached = ctx.svgIconCache[static_cast<size_t>(iconId)];
+  if (!cached.strokeGeom && spec->strokeCount > 0) {
+    cached.strokeGeom = buildCachedSvgGeometry(spec->strokePaths, spec->strokeCount);
+    cached.fillGeom = buildCachedSvgGeometry(spec->fillPaths, spec->fillCount);
+    cached.strokeWidth = spec->strokeWidth;
+  }
+  if (!ctx.roundStrokeStyle && ctx.d2dFactory) {
+    D2D1_STROKE_STYLE_PROPERTIES props{};
+    props.startCap = D2D1_CAP_STYLE_ROUND;
+    props.endCap = D2D1_CAP_STYLE_ROUND;
+    props.lineJoin = D2D1_LINE_JOIN_ROUND;
+    ctx.d2dFactory->CreateStrokeStyle(props, nullptr, 0, &ctx.roundStrokeStyle);
+  }
+  return cached.strokeGeom ? &cached : nullptr;
 }
 
 void drawHeroIcon(ID2D1RenderTarget* rt, int iconId, float cx, float cy, float size, D2D1_COLOR_F color) {
-  if (!rt || iconId == kIconNone) return;
+  if (!rt || iconId == kIconNone || size <= 1.0f) return;
   ComPtr<ID2D1SolidColorBrush> br;
   if (FAILED(rt->CreateSolidColorBrush(color, &br)) || !br) return;
 
-  float optScale = 1.0f;
-  ID2D1PathGeometry* geom = resolveHeroSvgGeometry(iconId, optScale);
-  if (!geom) return;
+  const D2DContext::CachedSvgIcon* icon = resolveHeroSvgIcon(iconId);
+  if (!icon) return;
 
-  const float s = (size / 1024.0f) * optScale;
-  const float half = 512.0f * s;
+  const float s = size / 1024.0f;
+  // Subtle optical floor keeps 15px nav-row strokes legible without thickening 20-24px icons.
+  const float minGridStroke = (1.18f / size) * 1024.0f;
+  const float drawStrokeW = max(icon->strokeWidth, minGridStroke);
+
   D2D1::Matrix3x2F oldXf{};
   rt->GetTransform(&oldXf);
   rt->SetTransform(
+      D2D1::Matrix3x2F::Translation(-512.0f, -512.0f) *
       D2D1::Matrix3x2F::Scale(s, s) *
-      D2D1::Matrix3x2F::Translation(cx - half, cy - half) *
+      D2D1::Matrix3x2F::Translation(cx, cy) *
       oldXf);
-  rt->FillGeometry(geom, br.Get());
-  rt->SetTransform(oldXf);
-
-  if (iconId == kIconAudioOff) {
-    const float strokeW = max(1.4f, (64.0f / 1024.0f) * size);
-    auto toPxX = [&](float u) { return cx + (u - 512.0f) * (size / 1024.0f); };
-    auto toPxY = [&](float v) { return cy + (v - 512.0f) * (size / 1024.0f); };
-    ComPtr<ID2D1StrokeStyle> roundStyle;
-    if (getD2D().d2dFactory) {
-      D2D1_STROKE_STYLE_PROPERTIES props{};
-      props.startCap = D2D1_CAP_STYLE_ROUND;
-      props.endCap = D2D1_CAP_STYLE_ROUND;
-      getD2D().d2dFactory->CreateStrokeStyle(props, nullptr, 0, &roundStyle);
-    }
-    rt->DrawLine(D2D1::Point2F(toPxX(672.0f), toPxY(396.0f)),
-                 D2D1::Point2F(toPxX(892.0f), toPxY(628.0f)),
-                 br.Get(), strokeW, roundStyle.Get());
-    rt->DrawLine(D2D1::Point2F(toPxX(892.0f), toPxY(396.0f)),
-                 D2D1::Point2F(toPxX(672.0f), toPxY(628.0f)),
-                 br.Get(), strokeW, roundStyle.Get());
+  rt->DrawGeometry(icon->strokeGeom.Get(), br.Get(), drawStrokeW, getD2D().roundStrokeStyle.Get());
+  if (icon->fillGeom) {
+    rt->FillGeometry(icon->fillGeom.Get(), br.Get());
   }
+  rt->SetTransform(oldXf);
 }
 
 void drawChevron(ID2D1RenderTarget* rt, float cx, float cy, float size, bool down, D2D1_COLOR_F color) {
   if (!rt) return;
   ComPtr<ID2D1SolidColorBrush> br;
   if (FAILED(rt->CreateSolidColorBrush(color, &br)) || !br) return;
-  float stroke = max(1.3f, size * 0.16f);
+  D2DContext& ctx = getD2D();
+  if (!ctx.roundStrokeStyle && ctx.d2dFactory) {
+    D2D1_STROKE_STYLE_PROPERTIES props{};
+    props.startCap = D2D1_CAP_STYLE_ROUND;
+    props.endCap = D2D1_CAP_STYLE_ROUND;
+    props.lineJoin = D2D1_LINE_JOIN_ROUND;
+    ctx.d2dFactory->CreateStrokeStyle(props, nullptr, 0, &ctx.roundStrokeStyle);
+  }
+  float stroke = max(1.3f, size * 0.14f);
   float half = size * 0.36f;
   if (down) {
-    rt->DrawLine({cx - half * 1.15f, cy - half * 0.45f}, {cx, cy + half * 0.55f}, br.Get(), stroke);
-    rt->DrawLine({cx, cy + half * 0.55f}, {cx + half * 1.15f, cy - half * 0.45f}, br.Get(), stroke);
+    rt->DrawLine({cx - half * 1.15f, cy - half * 0.45f}, {cx, cy + half * 0.55f}, br.Get(), stroke, ctx.roundStrokeStyle.Get());
+    rt->DrawLine({cx, cy + half * 0.55f}, {cx + half * 1.15f, cy - half * 0.45f}, br.Get(), stroke, ctx.roundStrokeStyle.Get());
   } else {
-    rt->DrawLine({cx - half * 0.45f, cy - half * 1.15f}, {cx + half * 0.55f, cy}, br.Get(), stroke);
-    rt->DrawLine({cx + half * 0.55f, cy}, {cx - half * 0.45f, cy + half * 1.15f}, br.Get(), stroke);
+    rt->DrawLine({cx - half * 0.45f, cy - half * 1.15f}, {cx + half * 0.55f, cy}, br.Get(), stroke, ctx.roundStrokeStyle.Get());
+    rt->DrawLine({cx + half * 0.55f, cy}, {cx - half * 0.45f, cy + half * 1.15f}, br.Get(), stroke, ctx.roundStrokeStyle.Get());
   }
 }
 
@@ -957,7 +961,7 @@ void drawSideChevron(ID2D1RenderTarget* rt, float cx, float cy, float size, bool
     props.lineJoin = D2D1_LINE_JOIN_ROUND;
     getD2D().d2dFactory->CreateStrokeStyle(props, nullptr, 0, &roundStyle);
   }
-  const float stroke = max(1.8f, size * 0.22f);
+  const float stroke = max(1.5f, size * 0.16f);
   const float dx = size * 0.26f;
   const float dy = size * 0.44f;
   const float dir = pointingRight ? 1.0f : -1.0f;
@@ -1188,6 +1192,7 @@ void HudOverlay::destroy() {
     DestroyWindow(panelHwnd_);
     panelHwnd_ = nullptr;
   }
+  clearBottomNavSurface(false);
   if (imeSwitchHwnd_) {
     DestroyWindow(imeSwitchHwnd_);
     imeSwitchHwnd_ = nullptr;
@@ -1219,6 +1224,7 @@ void HudOverlay::syncVisibility() {
     if (imePillHwnd_) ShowWindow(imePillHwnd_, SW_HIDE);
     if (capsuleHwnd_) ShowWindow(capsuleHwnd_, SW_HIDE);
     if (imeSwitchHwnd_) ShowWindow(imeSwitchHwnd_, SW_HIDE);
+    clearBottomNavSurface(true);
     if (floatingOverlayHwnd_) ShowWindow(floatingOverlayHwnd_, SW_HIDE);
     if (panelHwnd_ && !panelOpen_) ShowWindow(panelHwnd_, SW_HIDE);
     if (waitHwnd_) ShowWindow(waitHwnd_, SW_HIDE);
@@ -1235,6 +1241,7 @@ void HudOverlay::syncVisibility() {
   if (imeSwitchHwnd_) {
     ShowWindow(imeSwitchHwnd_, shouldShowImeSwitchButton() ? SW_SHOWNOACTIVATE : SW_HIDE);
   }
+  syncBottomNavSurface(true);
   const bool waitActive = isWaitModalVisible() && !panelOpen_;
   if (imePillHwnd_) {
     const bool showIme = !imeCompText_.empty() && !panelOpen_ && !isFloating_ && !waitActive;
@@ -1369,6 +1376,7 @@ void HudOverlay::setLightTheme(bool light) {
   if (waitHwnd_ && isWaitModalVisible() && !panelOpen_) {
     repositionWaitModal();
   }
+  syncBottomNavSurface(true);
 }
 
 void HudOverlay::setUiFont(const std::string& family) {
@@ -1646,9 +1654,11 @@ void HudOverlay::updateState(
   if (cfg_.isAndroidHost()) {
     androidKeepUnlocked_ = cfg_.androidKeepUnlocked;
     androidDimScreen_ = cfg_.androidDimScreen;
+    androidBottomNav_ = cfg_.androidBottomNav;
   } else {
     androidKeepUnlocked_ = false;
     androidDimScreen_ = false;
+    androidBottomNav_ = false;
   }
   if (isFloating_ != isFloating) {
     isFloating_ = isFloating;
@@ -1839,6 +1849,7 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
       else if (activeTab_ == 3) pageTitle = L"网络与线路";
       else if (activeTab_ == 4) pageTitle = L"更多设置";
       else if (activeTab_ == 5) pageTitle = L"键鼠与触控";
+      else if (activeTab_ == 6) pageTitle = L"P2P 设置";
       PanelText titlePt{};
       titlePt.rc = {pad + backW + scalePx(4, dpi), hy + scalePx(2, dpi), panelW_ - pad - btnW - scalePx(4, dpi), hy + scalePx(2, dpi) + btnH};
       titlePt.text = pageTitle;
@@ -2472,7 +2483,18 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
           L"将被控端的屏幕显示亮度调到最低",
           androidDimScreen_);
       panelHits_.push_back(dimSw);
-      innerY = dimSw.rc.bottom + scalePx(4, dpi);
+      innerY = dimSw.rc.bottom;
+
+      panelDividers_.push_back({pad + cardPadX, panelW_ - pad - cardPadX, innerY});
+
+      HitItem bottomNavSw = buildSwitchHitItem(
+          pad + cardPadX, panelW_ - pad - cardPadX, innerY, minRowH,
+          HitItem::Action::TOGGLE_ANDROID_BOTTOM_NAV,
+          L"底部导航按钮",
+          L"在画面底部显示安卓导航按钮",
+          androidBottomNav_);
+      panelHits_.push_back(bottomNavSw);
+      innerY = bottomNavSw.rc.bottom + scalePx(4, dpi);
 
       panelCards_.push_back({{pad, cardStart, panelW_ - pad, innerY}, scalePx(12, dpi), false});
       cy = innerY + scalePx(12, dpi);
@@ -2493,7 +2515,7 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
         int iconId;
       };
       std::vector<NavSpec> navs;
-      navs.reserve(6);
+      navs.reserve(7);
       navs.push_back({L"显示与画质", HitItem::Action::NAV_PAGE, 1, kIconNavDisplay});
       navs.push_back({L"键鼠与触控", HitItem::Action::NAV_PAGE, 5, kIconNavInput});
       navs.push_back({L"安全与隐私", HitItem::Action::NAV_PAGE, 2, kIconNavSecurity});
@@ -2501,6 +2523,7 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
       if (cfg_.transportMode != "DIRECT_TCP") {
         navs.push_back({L"文件传输", HitItem::Action::OPEN_FILE_TRANSFER, 0, kIconNavFiles});
       }
+      navs.push_back({L"P2P 设置", HitItem::Action::NAV_PAGE, 6, kIconNavP2P});
       navs.push_back({L"更多设置", HitItem::Action::NAV_PAGE, 4, kIconNavMore});
 
       for (const auto& spec : navs) {
@@ -2834,6 +2857,12 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
       innerY = sw.rc.bottom;
       ++rowIdx;
     };
+
+    addSwitchRow(
+        L"连接前验证",
+        L"新建连接（远控、终端、双向文件传输、独立端口映射）前验证锁屏密码 / PIN / Windows Hello",
+        HitItem::Action::TOGGLE_REQUIRE_AUTH,
+        cfg_.requireAuthBeforeConnect);
 
     const bool isMacHost = cfg_.isMacHost();
     const bool isAndroidHost = cfg_.isAndroidHost();
@@ -3172,21 +3201,7 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
           swAuto.subLabel = L"关闭后锁定 P2P 直连";
           swAuto.selected = cfg_.autoSwitchRelay;
           panelHits_.push_back(swAuto);
-          innerY += scalePx(46, dpi);
-
-          std::wstring aggSub = L"常规直连失败后自动探测 NAT 并升级穿透；中继下在后台温和尝试升级直连";
-          int subMaxW = max(scalePx(80, dpi), innerW - scalePx(56, dpi));
-          int subH = max(scalePx(18, dpi), measureWrappedTextHeightPxDWrite(aggSub, fmtSubWrap.Get(), static_cast<float>(subMaxW)));
-          int aggRowH = scalePx(28, dpi) + subH;
-          HitItem swAgg{};
-          swAgg.rc = {inLeft, innerY, inRight, innerY + aggRowH};
-          swAgg.action = HitItem::Action::TOGGLE_AGGRESSIVE_PUNCH;
-          swAgg.style = HitItem::Style::SWITCH_ROW;
-          swAgg.label = L"自动切换强力P2P打洞";
-          swAgg.subLabel = aggSub;
-          swAgg.selected = cfg_.aggressivePunch;
-          panelHits_.push_back(swAgg);
-          innerY += aggRowH + scalePx(8, dpi);
+          innerY += scalePx(46, dpi) + scalePx(4, dpi);
         }
 
         if (draftTransportMode_ != "DIRECT_TCP") {
@@ -3533,6 +3548,106 @@ void HudOverlay::rebuildPanelLayout(int dpi) {
 
     panelCards_.push_back({{pad, cardStart, panelW_ - pad, innerY}, scalePx(12, dpi), false});
     cy = innerY + scalePx(12, dpi);
+  } else if (activeTab_ == 6) {
+    // --- PAGE 6: P2P 设置 ---
+    int cardStart = cy;
+    int cardPadX = scalePx(12, dpi);
+    int inLeft = pad + cardPadX;
+    int inRight = panelW_ - pad - cardPadX;
+    int innerW = max(scalePx(80, dpi), inRight - inLeft);
+    int innerY = cy + scalePx(10, dpi);
+
+    if (cfg_.transportMode != "P2P_FIRST") {
+      std::wstring notice = L"当前传输模式非「UDP P2P」，以下 P2P 策略仅在「P2P 直连」模式下生效。";
+      int nh = max(scalePx(18, dpi), measureWrappedTextHeightPxDWrite(notice, fmtSubWrapPanel.Get(), static_cast<float>(innerW)));
+      panelTexts_.push_back({{inLeft, innerY, inRight, innerY + nh}, notice, 2, 4, false, false, true, true});
+      innerY += nh + scalePx(10, dpi);
+    }
+
+    const std::string rawPrewarm = cfg_.idlePrewarmMode.empty() ? "lan" : cfg_.idlePrewarmMode;
+    const std::string curPrewarm = (rawPrewarm == "light") ? "lan" : rawPrewarm;
+    const std::string rawStrength = cfg_.punchStrength.empty()
+        ? (cfg_.aggressivePunch ? "auto" : "gentle")
+        : cfg_.punchStrength;
+    const std::string curStrength = (rawStrength == "standard") ? "gentle" : rawStrength;
+
+    {
+      panelTexts_.push_back({{inLeft, innerY, inRight, innerY + scalePx(18, dpi)}, L"预热策略", 1, 1, false});
+      innerY += scalePx(24, dpi);
+
+      struct OptSpec { const char* val; const wchar_t* label; const wchar_t* desc; };
+      const OptSpec opts[] = {
+          {"off", L"关闭", L"关闭：未远控时不建立后台长连接或预打洞，用到时再建立连接或打洞"},
+          {"lan", L"仅局域网", L"仅局域网：在局域网或虚拟局域网内自动建立后台长连接，不在公网建立新连接或预打洞"},
+          {"full", L"完整", L"完整：自动建立后台长连接或预打洞"},
+      };
+      int mx = inLeft;
+      for (const auto& o : opts) {
+        int cw = measureTextPxDWrite(o.label, fmtChip.Get()) + scalePx(20, dpi);
+        if (mx + cw > inRight && mx > inLeft) {
+          mx = inLeft;
+          innerY += chipH + chipGap;
+        }
+        HitItem chip{};
+        chip.rc = {mx, innerY, mx + cw, innerY + chipH};
+        chip.action = HitItem::Action::SET_IDLE_PREWARM_MODE;
+        chip.style = HitItem::Style::CHIP;
+        chip.str1 = o.val;
+        chip.label = o.label;
+        chip.selected = (curPrewarm == o.val);
+        panelHits_.push_back(chip);
+        mx += cw + chipGap;
+      }
+      innerY += chipH + scalePx(8, dpi);
+      for (const auto& o : opts) {
+        int dh = max(scalePx(16, dpi), measureWrappedTextHeightPxDWrite(o.desc, fmtSubWrapPanel.Get(), static_cast<float>(innerW)));
+        panelTexts_.push_back({{inLeft, innerY, inRight, innerY + dh}, o.desc, 2, (curPrewarm == o.val) ? 0 : 2, false, false, true, true});
+        innerY += dh + scalePx(4, dpi);
+      }
+      innerY += scalePx(6, dpi);
+    }
+
+    panelDividers_.push_back({inLeft, inRight, innerY});
+    innerY += scalePx(10, dpi);
+
+    {
+      panelTexts_.push_back({{inLeft, innerY, inRight, innerY + scalePx(18, dpi)}, L"打洞能力", 1, 1, false});
+      innerY += scalePx(24, dpi);
+
+      struct OptSpec { const char* val; const wchar_t* label; const wchar_t* desc; };
+      const OptSpec opts[] = {
+          {"auto", L"自动", L"自动：公网 IPv6 优先，蜂窝流量禁用强力打洞，否则自动强力打洞"},
+          {"gentle", L"温和", L"温和：低速率小范围发包打洞，不自动升级强力打洞"},
+          {"aggressive", L"强力", L"强力：先尝试温和打洞，失败后自动升级为强力打洞"},
+      };
+      int mx = inLeft;
+      for (const auto& o : opts) {
+        int cw = measureTextPxDWrite(o.label, fmtChip.Get()) + scalePx(20, dpi);
+        if (mx + cw > inRight && mx > inLeft) {
+          mx = inLeft;
+          innerY += chipH + chipGap;
+        }
+        HitItem chip{};
+        chip.rc = {mx, innerY, mx + cw, innerY + chipH};
+        chip.action = HitItem::Action::SET_PUNCH_STRENGTH;
+        chip.style = HitItem::Style::CHIP;
+        chip.str1 = o.val;
+        chip.label = o.label;
+        chip.selected = (curStrength == o.val);
+        panelHits_.push_back(chip);
+        mx += cw + chipGap;
+      }
+      innerY += chipH + scalePx(8, dpi);
+      for (const auto& o : opts) {
+        int dh = max(scalePx(16, dpi), measureWrappedTextHeightPxDWrite(o.desc, fmtSubWrapPanel.Get(), static_cast<float>(innerW)));
+        panelTexts_.push_back({{inLeft, innerY, inRight, innerY + dh}, o.desc, 2, (curStrength == o.val) ? 0 : 2, false, false, true, true});
+        innerY += dh + scalePx(4, dpi);
+      }
+      innerY += scalePx(4, dpi);
+    }
+
+    panelCards_.push_back({{pad, cardStart, panelW_ - pad, innerY}, scalePx(12, dpi), false});
+    cy = innerY + scalePx(12, dpi);
   } else {
     // --- PAGE 4: 更多设置 (Synced with Android: 左上角状态监控 + 音频重定向) ---
     int cardStart = cy;
@@ -3710,6 +3825,140 @@ void HudOverlay::repositionImeSwitchButton() {
   renderImeSwitchButton(btnRc.x, btnRc.y);
 }
 
+bool HudOverlay::queryBottomNavClientRect(RECT& outRc) const {
+  if (!ownerHwnd_ || !shouldShowBottomNavBar()) return false;
+  RECT cr{};
+  if (!GetClientRect(ownerHwnd_, &cr)) return false;
+  const int cw = static_cast<int>(cr.right - cr.left);
+  const int ch = static_cast<int>(cr.bottom - cr.top);
+  if (cw <= 0 || ch <= 0) return false;
+  const int dpi = currentDpi();
+  const int navH = hud_fmt::computeAndroidBottomNavBarHeightPx(dpi);
+  stream::AspectFitRect fit{};
+  if (callbacks_.onGetVideoFitRect) {
+    fit = callbacks_.onGetVideoFitRect();
+  } else {
+    const int availH = max(1, ch - navH);
+    fit = stream::computeAspectFitRect(cw, availH, max(1, actualW_), max(1, actualH_));
+  }
+  if (fit.w <= 0 || fit.h <= 0) return false;
+  const int topY = fit.y + fit.h;
+  const int rawBottom = topY + navH;
+  const int bottomY = (rawBottom >= ch - 2) ? ch : min(ch, rawBottom);
+  if (bottomY <= topY) return false;
+  outRc = RECT{fit.x, topY, fit.x + fit.w, bottomY};
+  return true;
+}
+
+void HudOverlay::clearBottomNavSurface(bool repaint) {
+  hoverBottomNavIdx_ = -1;
+  pressedBottomNavIdx_ = -1;
+  bottomNavDragging_ = false;
+  bottomNavCancelledClick_ = false;
+  bottomNavHandedOff_ = false;
+  if (lastBottomNavW_ == 0 && lastBottomNavH_ == 0) return;
+  lastBottomNavW_ = 0;
+  lastBottomNavH_ = 0;
+  lastBottomNavHover_ = -1;
+  lastBottomNavPress_ = -1;
+  if (callbacks_.onUpdateBottomNavSurface) {
+    callbacks_.onUpdateBottomNavSurface(nullptr, 0, 0, repaint);
+  }
+}
+
+void HudOverlay::prepareBottomNavForSize(int width, int height, bool repaint) {
+  if (!shouldShowBottomNavBar() || width <= 0 || height <= 0) {
+    clearBottomNavSurface(repaint);
+    return;
+  }
+  if (lastBottomNavW_ == width &&
+      lastBottomNavH_ == height &&
+      lastBottomNavLight_ == lightTheme_ &&
+      lastBottomNavViewOnly_ == isViewOnly_ &&
+      lastBottomNavHover_ == hoverBottomNavIdx_ &&
+      lastBottomNavPress_ == pressedBottomNavIdx_) {
+    return;
+  }
+  const int dpi = currentDpi();
+  LayeredRenderSurface surface;
+  if (!surface.begin(width, height)) return;
+  ID2D1RenderTarget* rt = surface.rt.Get();
+
+  const float wf = static_cast<float>(width);
+  const float hf = static_cast<float>(height);
+  const D2D1_COLOR_F bgColor = lightTheme_ ? rgba(248, 249, 251, 1.0f) : rgba(22, 24, 30, 1.0f);
+  const D2D1_COLOR_F borderColor = lightTheme_ ? rgba(226, 229, 235, 1.0f) : rgba(255, 255, 255, 0.12f);
+  ComPtr<ID2D1SolidColorBrush> bgBrush;
+  if (SUCCEEDED(rt->CreateSolidColorBrush(bgColor, &bgBrush)) && bgBrush) {
+    rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, wf, hf), bgBrush.Get());
+  }
+  const float borderH = max(1.0f, static_cast<float>(scalePx(1, dpi)));
+  ComPtr<ID2D1SolidColorBrush> borderBrush;
+  if (SUCCEEDED(rt->CreateSolidColorBrush(borderColor, &borderBrush)) && borderBrush) {
+    rt->FillRectangle(D2D1::RectF(0.0f, 0.0f, wf, borderH), borderBrush.Get());
+  }
+
+  const int icons[3] = {kIconAndroidNavRecents, kIconAndroidNavHome, kIconAndroidNavBack};
+  const float padX = static_cast<float>(scalePx(8, dpi));
+  const float padY = static_cast<float>(scalePx(4, dpi));
+  const float rad = static_cast<float>(scalePx(10, dpi));
+  const float baseIconSz = static_cast<float>(scalePx(18, dpi));
+  const float tabW = wf / 3.0f;
+
+  for (int i = 0; i < 3; ++i) {
+    const float x0 = tabW * static_cast<float>(i);
+    const float x1 = (i == 2) ? wf : (tabW * static_cast<float>(i + 1));
+    const bool isPressed = (!isViewOnly_ && pressedBottomNavIdx_ == i);
+    const bool isHovered = (!isViewOnly_ && !isPressed && hoverBottomNavIdx_ == i);
+    if (isPressed || isHovered) {
+      D2D1_RECT_F pillRc{x0 + padX, padY, max(x0 + padX + 2.0f, x1 - padX), max(padY + 2.0f, hf - padY)};
+      if (pillRc.right > pillRc.left && pillRc.bottom > pillRc.top) {
+        const D2D1_COLOR_F hiColor = lightTheme_
+            ? rgba(15, 23, 42, isPressed ? 0.12f : 0.06f)
+            : rgba(255, 255, 255, isPressed ? 0.14f : 0.08f);
+        ComPtr<ID2D1SolidColorBrush> hiBrush;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(hiColor, &hiBrush)) && hiBrush) {
+          rt->FillRoundedRectangle(D2D1::RoundedRect(pillRc, rad, rad), hiBrush.Get());
+        }
+      }
+    }
+    const D2D1_COLOR_F iconColor = lightTheme_
+        ? (isViewOnly_
+            ? rgba(17, 24, 39, 0.32f)
+            : (isPressed ? rgba(9, 9, 11, 1.0f) : rgba(17, 24, 39, 0.86f)))
+        : (isViewOnly_
+            ? rgba(229, 231, 235, 0.36f)
+            : (isPressed ? rgba(255, 255, 255, 1.0f) : rgba(229, 231, 235, 0.90f)));
+    const float iconSz = isPressed ? (baseIconSz * 0.88f) : baseIconSz;
+    drawHeroIcon(rt, icons[i], (x0 + x1) * 0.5f, hf * 0.5f, iconSz, iconColor);
+  }
+
+  std::vector<uint8_t> bgra;
+  if (!surface.commitToBuffer(bgra)) return;
+  lastBottomNavW_ = width;
+  lastBottomNavH_ = height;
+  lastBottomNavLight_ = lightTheme_;
+  lastBottomNavViewOnly_ = isViewOnly_;
+  lastBottomNavHover_ = hoverBottomNavIdx_;
+  lastBottomNavPress_ = pressedBottomNavIdx_;
+  if (callbacks_.onUpdateBottomNavSurface) {
+    callbacks_.onUpdateBottomNavSurface(bgra.data(), width, height, repaint);
+  }
+}
+
+void HudOverlay::syncBottomNavSurface(bool repaint) {
+  if (!shouldShowBottomNavBar()) {
+    clearBottomNavSurface(repaint);
+    return;
+  }
+  RECT navRc{};
+  if (!queryBottomNavClientRect(navRc)) return;
+  prepareBottomNavForSize(
+      max(1, static_cast<int>(navRc.right - navRc.left)),
+      max(1, static_cast<int>(navRc.bottom - navRc.top)),
+      repaint);
+}
+
 void HudOverlay::repositionPanel() {
   int cx = 0, cy = 0, cw = 0, ch = 0;
   if (!panelHwnd_ || (!panelOpen_ && !(panelAnimActive_ && panelAnimClosing_))) return;
@@ -3785,6 +4034,7 @@ int HudOverlay::hitTestWaitModal(POINT pt) const {
 }
 
 void HudOverlay::reposition() {
+  syncBottomNavSurface(true);
   repositionNetHud();
   repositionImePill();
   repositionCapsule();
@@ -5088,7 +5338,7 @@ void HudOverlay::handlePanelClick(POINT pt) {
     case HitItem::Action::SELECT_TAB:
     case HitItem::Action::NAV_PAGE:
       if (activeTab_ != item.arg1) {
-        activeTab_ = std::clamp(item.arg1, 0, 5);
+        activeTab_ = std::clamp(item.arg1, 0, 6);
         panelScrollY_ = 0;
         heroScrollX_ = 0;
         hoverPanelIdx_ = -1;
@@ -5149,6 +5399,17 @@ void HudOverlay::handlePanelClick(POINT pt) {
       }
       rebuildPanelLayout(currentDpi());
       repositionPanel();
+      return;
+    case HitItem::Action::TOGGLE_ANDROID_BOTTOM_NAV:
+      androidBottomNav_ = !androidBottomNav_;
+      cfg_.androidBottomNav = androidBottomNav_;
+      // Flip switch state immediately before window resize / swapchain repaint.
+      rebuildPanelLayout(currentDpi());
+      repositionPanel();
+      if (callbacks_.onToggleAndroidBottomNav) {
+        callbacks_.onToggleAndroidBottomNav(androidBottomNav_);
+      }
+      syncBottomNavSurface(true);
       return;
     case HitItem::Action::TOGGLE_FULLSCREEN:
       closePanel();
@@ -5292,6 +5553,11 @@ void HudOverlay::handlePanelClick(POINT pt) {
       cfg_.lockOnDisconnect = !cfg_.lockOnDisconnect;
       applyStreamSettingsRefresh();
       return;
+    case HitItem::Action::TOGGLE_REQUIRE_AUTH:
+      if (callbacks_.onToggleRequireAuth) {
+        callbacks_.onToggleRequireAuth(!cfg_.requireAuthBeforeConnect);
+      }
+      return;
     case HitItem::Action::TOGGLE_STREAM_BLOCK_INPUT:
       cfg_.blockHostInput = !cfg_.blockHostInput;
       applyStreamSettingsRefresh();
@@ -5358,9 +5624,23 @@ void HudOverlay::handlePanelClick(POINT pt) {
       repositionPanel();
       return;
     }
-    case HitItem::Action::TOGGLE_AGGRESSIVE_PUNCH: {
-      cfg_.aggressivePunch = !cfg_.aggressivePunch;
+    case HitItem::Action::SET_IDLE_PREWARM_MODE: {
+      cfg_.idlePrewarmMode = item.str1;
       DesktopControlClient::NetworkConfigUpdate upd{};
+      upd.hasIdlePrewarmMode = true;
+      upd.idlePrewarmMode = cfg_.idlePrewarmMode;
+      upd.reconnectNow = false;
+      if (callbacks_.onApplyNetworkConfig) callbacks_.onApplyNetworkConfig(upd);
+      rebuildPanelLayout(currentDpi());
+      repositionPanel();
+      return;
+    }
+    case HitItem::Action::SET_PUNCH_STRENGTH: {
+      cfg_.punchStrength = item.str1;
+      cfg_.aggressivePunch = (cfg_.punchStrength != "gentle");
+      DesktopControlClient::NetworkConfigUpdate upd{};
+      upd.hasPunchStrength = true;
+      upd.punchStrength = cfg_.punchStrength;
       upd.hasAggressivePunch = true;
       upd.aggressivePunch = cfg_.aggressivePunch;
       upd.reconnectNow = false;
@@ -5401,6 +5681,14 @@ void HudOverlay::handlePanelClick(POINT pt) {
       upd.autoSwitchRelay = cfg_.autoSwitchRelay;
       upd.hasAggressivePunch = true;
       upd.aggressivePunch = cfg_.aggressivePunch;
+      if (!cfg_.idlePrewarmMode.empty()) {
+        upd.hasIdlePrewarmMode = true;
+        upd.idlePrewarmMode = cfg_.idlePrewarmMode;
+      }
+      if (!cfg_.punchStrength.empty()) {
+        upd.hasPunchStrength = true;
+        upd.punchStrength = cfg_.punchStrength;
+      }
       if (draftTransportMode_ != "DIRECT_TCP") {
         upd.hasRelayPoolIds = true;
         upd.relayPoolIds = draftRelayPoolIds_;
@@ -5660,6 +5948,205 @@ LRESULT CALLBACK HudOverlay::imeSwitchWndProc(HWND hwnd, UINT msg, WPARAM wp, LP
       return MA_NOACTIVATE;
     default:
       return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+}
+
+bool HudOverlay::handleBottomNavMouseMessage(
+    HWND hwnd,
+    UINT msg,
+    WPARAM wp,
+    LPARAM lp,
+    LRESULT& outLres) {
+  if (!hwnd || (!shouldShowBottomNavBar() && !bottomNavDragging_)) {
+    return false;
+  }
+
+  if (msg == WM_CAPTURECHANGED) {
+    if (bottomNavDragging_) {
+      const bool wasHandedOff = bottomNavHandedOff_;
+      const POINT downPt = bottomNavDownPt_;
+      bottomNavDragging_ = false;
+      bottomNavHandedOff_ = false;
+      bottomNavCancelledClick_ = false;
+      pressedBottomNavIdx_ = -1;
+      if (wasHandedOff && callbacks_.onBottomNavSwipeEvent) {
+        callbacks_.onBottomNavSwipeEvent(3, downPt.x, downPt.y, downPt.x, downPt.y);
+      }
+      syncBottomNavSurface(true);
+    }
+    return false;
+  }
+
+  RECT navRc{};
+  const bool hasNavRc = queryBottomNavClientRect(navRc);
+
+  if (msg == WM_SETCURSOR) {
+    if (hasNavRc && LOWORD(lp) == HTCLIENT) {
+      POINT pt{};
+      GetCursorPos(&pt);
+      ScreenToClient(hwnd, &pt);
+      if (PtInRect(&navRc, pt) || bottomNavDragging_) {
+        ::SetCursor(::LoadCursorW(nullptr, isViewOnly_ ? IDC_ARROW : IDC_HAND));
+        outLres = TRUE;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (msg == WM_MOUSELEAVE) {
+    if (!bottomNavDragging_ && hoverBottomNavIdx_ != -1) {
+      hoverBottomNavIdx_ = -1;
+      syncBottomNavSurface(true);
+    }
+    return false;
+  }
+
+  const int clientX = static_cast<short>(LOWORD(lp));
+  const int clientY = static_cast<short>(HIWORD(lp));
+  const POINT pt{clientX, clientY};
+  const bool inside = hasNavRc && PtInRect(&navRc, pt);
+  const int barW = hasNavRc ? max(1, static_cast<int>(navRc.right - navRc.left)) : 1;
+  const int barH = hasNavRc ? max(1, static_cast<int>(navRc.bottom - navRc.top)) : 1;
+  const int relX = hasNavRc ? (clientX - navRc.left) : clientX;
+  const int relY = hasNavRc ? (clientY - navRc.top) : clientY;
+
+  switch (msg) {
+    case WM_MOUSEMOVE:
+      if (bottomNavDragging_) {
+        if (!isViewOnly_) {
+          if (!bottomNavHandedOff_) {
+            if (relY < 0) {
+              pressedBottomNavIdx_ = -1;
+              bottomNavCancelledClick_ = true;
+              bottomNavHandedOff_ = true;
+              if (callbacks_.onBottomNavSwipeEvent) {
+                callbacks_.onBottomNavSwipeEvent(
+                    0, bottomNavDownPt_.x, bottomNavDownPt_.y,
+                    bottomNavDownPt_.x, bottomNavDownPt_.y);
+                callbacks_.onBottomNavSwipeEvent(
+                    1, bottomNavDownPt_.x, bottomNavDownPt_.y, relX, relY);
+              }
+              syncBottomNavSurface(true);
+            } else {
+              const int downIdx = hud_fmt::resolveAndroidBottomNavTabIndex(
+                  static_cast<double>(bottomNavDownPt_.x), static_cast<double>(barW));
+              const int curIdx = hud_fmt::resolveAndroidBottomNavTabIndex(
+                  static_cast<double>(relX), static_cast<double>(barW));
+              const int slop = scalePx(8, currentDpi());
+              if (curIdx != downIdx || relY > barH || std::abs(relX - bottomNavDownPt_.x) > slop) {
+                if (pressedBottomNavIdx_ != -1) {
+                  pressedBottomNavIdx_ = -1;
+                  syncBottomNavSurface(true);
+                }
+                bottomNavCancelledClick_ = true;
+              }
+            }
+          } else if (callbacks_.onBottomNavSwipeEvent) {
+            callbacks_.onBottomNavSwipeEvent(
+                1, bottomNavDownPt_.x, bottomNavDownPt_.y, relX, relY);
+          }
+        }
+        outLres = 0;
+        return true;
+      }
+      if (inside) {
+        const int nextHover = isViewOnly_
+            ? -1
+            : hud_fmt::resolveAndroidBottomNavTabIndex(static_cast<double>(relX), static_cast<double>(barW));
+        if (nextHover != hoverBottomNavIdx_) {
+          hoverBottomNavIdx_ = nextHover;
+          syncBottomNavSurface(true);
+        }
+        if (!isViewOnly_) {
+          ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));
+        }
+        TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        outLres = 0;
+        return true;
+      }
+      if (hoverBottomNavIdx_ != -1) {
+        hoverBottomNavIdx_ = -1;
+        syncBottomNavSurface(true);
+      }
+      return false;
+
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+      if (inside) {
+        if (!isViewOnly_) {
+          bottomNavDragging_ = true;
+          bottomNavCancelledClick_ = false;
+          bottomNavHandedOff_ = false;
+          bottomNavDownPt_ = {relX, relY};
+          pressedBottomNavIdx_ = hud_fmt::resolveAndroidBottomNavTabIndex(
+              static_cast<double>(relX), static_cast<double>(barW));
+          hoverBottomNavIdx_ = pressedBottomNavIdx_;
+          SetCapture(hwnd);
+          syncBottomNavSurface(true);
+        }
+        outLres = 0;
+        return true;
+      }
+      return false;
+
+    case WM_LBUTTONUP:
+      if (bottomNavDragging_) {
+        const bool wasHandedOff = bottomNavHandedOff_;
+        const bool wasCancelled = bottomNavCancelledClick_;
+        const POINT downPt = bottomNavDownPt_;
+        bottomNavDragging_ = false;
+        bottomNavHandedOff_ = false;
+        bottomNavCancelledClick_ = false;
+        pressedBottomNavIdx_ = -1;
+        if (GetCapture() == hwnd) {
+          ReleaseCapture();
+        }
+        if (wasHandedOff) {
+          if (callbacks_.onBottomNavSwipeEvent) {
+            callbacks_.onBottomNavSwipeEvent(2, downPt.x, downPt.y, relX, relY);
+          }
+        } else if (!wasCancelled && !isViewOnly_) {
+          const int downIdx = hud_fmt::resolveAndroidBottomNavTabIndex(
+              static_cast<double>(downPt.x), static_cast<double>(barW));
+          const int curIdx = hud_fmt::resolveAndroidBottomNavTabIndex(
+              static_cast<double>(relX), static_cast<double>(barW));
+          const double dist = std::hypot(static_cast<double>(relX - downPt.x), static_cast<double>(relY - downPt.y));
+          const double maxSlop = static_cast<double>(scalePx(12, currentDpi()));
+          if (relY >= 0 && relY <= barH && curIdx == downIdx && dist <= maxSlop && callbacks_.onSendSpecialAction) {
+            callbacks_.onSendSpecialAction(hud_fmt::androidBottomNavActionForTab(downIdx));
+          }
+        }
+        hoverBottomNavIdx_ = (!isViewOnly_ && inside)
+            ? hud_fmt::resolveAndroidBottomNavTabIndex(static_cast<double>(relX), static_cast<double>(barW))
+            : -1;
+        syncBottomNavSurface(true);
+        outLres = 0;
+        return true;
+      }
+      if (inside) {
+        outLres = 0;
+        return true;
+      }
+      return false;
+
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+    case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+      if (inside) {
+        outLres = 0;
+        return true;
+      }
+      return false;
+
+    default:
+      return false;
   }
 }
 
@@ -7845,7 +8332,7 @@ void drawSideChevron(ID2D1RenderTarget* rt, float cx, float cy, float size, bool
     props.lineJoin = D2D1_LINE_JOIN_ROUND;
     getD2D().d2dFactory->CreateStrokeStyle(props, nullptr, 0, &roundStyle);
   }
-  const float stroke = max(1.8f, size * 0.22f);
+  const float stroke = max(1.5f, size * 0.16f);
   const float dx = size * 0.26f;
   const float dy = size * 0.44f;
   const float dir = pointingRight ? 1.0f : -1.0f;

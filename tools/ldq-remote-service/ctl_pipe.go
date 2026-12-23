@@ -27,8 +27,13 @@ const (
 	PipeActionCancelPairing   PipeAction = "cancel_pairing"
 	PipeActionGetPairing        PipeAction = "get_pairing"
 	PipeActionSyncClients          PipeAction = "sync_clients"
-	PipeActionSetClientControl     PipeAction = "set_client_control"
-	PipeActionSetClientIdleAccess  PipeAction = "set_client_idle_access"
+	PipeActionSetClientControl      PipeAction = "set_client_control"
+	PipeActionSetClientIdleAccess   PipeAction = "set_client_idle_access"
+	PipeActionSetClientIdleTerminal PipeAction = "set_client_idle_terminal"
+	PipeActionSetPeerPunchStrength  PipeAction = "set_peer_punch_strength"
+	PipeActionTerminalKill          PipeAction = "terminal_kill"
+	PipeActionTerminalRename        PipeAction = "terminal_rename"
+	PipeActionTerminalReorder       PipeAction = "terminal_reorder"
 	PipeActionAckPendingUnpairs PipeAction = "ack_pending_unpairs"
 	PipeActionPairOutbound      PipeAction = "pair_outbound"
 	PipeActionSyncLocalClientFP PipeAction = "sync_local_client_fp"
@@ -96,10 +101,14 @@ type PipeRequest struct {
 	UpdateDeviceType         bool                  `json:"updateDeviceType,omitempty"`
 	AllowControl             bool                  `json:"allowControl,omitempty"`
 	AllowIdleAccess          bool                  `json:"allowIdleAccess,omitempty"`
+	AllowIdleTerminal        bool                  `json:"allowIdleTerminal,omitempty"`
 	SkipTombstone            bool                  `json:"skipTombstone,omitempty"`
 	Fingerprints             []string              `json:"fingerprints,omitempty"`
 	MaxUnpairedAtMs          int64                 `json:"maxUnpairedAtMs,omitempty"`
 	ClientFingerprint        string                `json:"clientFingerprint,omitempty"`
+	PeerHostFingerprint      string                `json:"peerHostFingerprint,omitempty"`
+	PunchStrength            string                `json:"punchStrength,omitempty"`
+	PunchStrengthUpdatedAtMs int64                 `json:"punchStrengthUpdatedAtMs,omitempty"`
 	PairRequest              *PairHostRequest      `json:"pairRequest,omitempty"`
 	AllowPeerControlMe       bool                  `json:"allowPeerControlMe,omitempty"`
 	ServerAddr               string                `json:"serverAddr,omitempty"`
@@ -113,6 +122,8 @@ type PipeRequest struct {
 	FileDirection            string                        `json:"fileDirection,omitempty"` // "upload" | "download"
 	FileReq                  *FilePipeRequest              `json:"fileReq,omitempty"`
 	SessionID                string                        `json:"sessionId,omitempty"`
+	SessionIDs               []string                      `json:"sessionIds,omitempty"`
+	Title                    string                        `json:"title,omitempty"`
 	FwdSync                  *ForwardSyncListenersRequest  `json:"fwdSync,omitempty"`
 	FwdTrace                 *ForwardLoopTraceRequest      `json:"fwdTrace,omitempty"`
 }
@@ -139,7 +150,10 @@ type AuthorizedClientInfo struct {
 	Source              string `json:"source"` // "static" | "pinned" | "both"
 	ControlDenied       bool   `json:"controlDenied,omitempty"`
 	IdleAccessDenied    bool   `json:"idleAccessDenied,omitempty"`
-	PeerHostFingerprint string `json:"peerHostFingerprint,omitempty"`
+	IdleTerminalAllowed      bool   `json:"idleTerminalAllowed,omitempty"`
+	PeerHostFingerprint      string `json:"peerHostFingerprint,omitempty"`
+	PunchStrength            string `json:"punchStrength,omitempty"`
+	PunchStrengthUpdatedAtMs int64  `json:"punchStrengthUpdatedAtMs,omitempty"`
 }
 
 type PipeStatusReply struct {
@@ -163,8 +177,9 @@ type PipeStatusReply struct {
 	PendingUnpairs        []PendingUnpairRecord     `json:"pendingUnpairs,omitempty"`
 	Pairing               *PairingStatusReply       `json:"pairing,omitempty"`
 	ExtendDisplay         *ExtendDisplayStatusReply `json:"extendDisplay,omitempty"`
-	ActiveFilePeers       []FilePeerSummary         `json:"activeFilePeers,omitempty"`
-	RecentLogs            []string                  `json:"recentLogs"`
+	ActiveFilePeers        []FilePeerSummary         `json:"activeFilePeers,omitempty"`
+	ActiveTerminalSessions []TerminalSessionInfo     `json:"activeTerminalSessions,omitempty"`
+	RecentLogs             []string                  `json:"recentLogs"`
 	LastHostExitCode      uint32                    `json:"lastHostExitCode"`
 	UpdatedAtUnixMs       int64                     `json:"updatedAtUnixMs"`
 }
@@ -229,7 +244,10 @@ func BuildAuthorizedClientList(cfg ServiceConfig) []AuthorizedClientInfo {
 			Source:              src,
 			ControlDenied:       rec.ControlDenied,
 			IdleAccessDenied:    rec.ControlDenied || rec.IdleAccessDenied,
-			PeerHostFingerprint: NormalizeFingerprint(rec.PeerHostFingerprint),
+			IdleTerminalAllowed:      !rec.ControlDenied && rec.IdleTerminalAllowed,
+			PeerHostFingerprint:      NormalizeFingerprint(rec.PeerHostFingerprint),
+			PunchStrength:            normalizeSyncablePunchStrength(rec.PunchStrength),
+			PunchStrengthUpdatedAtMs: rec.PunchStrengthUpdatedAtMs,
 		})
 	}
 	return out
@@ -368,12 +386,16 @@ func (r *redactedStatusPipeHandler) HandleControlPipeRequest(req PipeRequest) Pi
 	switch req.Action {
 	case PipeActionPing, PipeActionGetStatus, PipeActionGetPairing, PipeActionSyncLocalClientFP,
 		PipeActionAckPendingUnpairs,
+		PipeActionSetPeerPunchStrength,
 		PipeActionExtendStatus, PipeActionExtendConnect, PipeActionExtendUpdate, PipeActionExtendDisconnect,
 		PipeActionFilePeers, PipeActionFileRoots, PipeActionFileList,
 		PipeActionFileMkdir, PipeActionFileRename, PipeActionFileDelete,
 		PipeActionFileStartTransfer, PipeActionFileCancelTransfer, PipeActionFileRetryTransfer,
 		PipeActionFileClearTransfers, PipeActionFileTransfers,
 		PipeActionKickController,
+		PipeActionTerminalKill,
+		PipeActionTerminalRename,
+		PipeActionTerminalReorder,
 		PipeActionForwardSyncClientListeners, PipeActionForwardLoopTrace:
 	default:
 		return PipeResponse{OK: false, Error: "需要管理员权限"}

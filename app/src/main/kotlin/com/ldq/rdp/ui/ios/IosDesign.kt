@@ -200,6 +200,7 @@ enum class IosGlyph {
   INFO,
   SHIELD,
   LINK,
+  TERMINAL,
   POWER,
   MOUSE,
   WIFI,
@@ -604,6 +605,12 @@ fun IosIcon(
         drawCircle(tint, w * 0.36f, Offset(w * 0.5f, h * 0.5f), style = stroke)
         line(0.5f, 0.46f, 0.5f, 0.70f)
         drawCircle(tint, w * 0.045f, Offset(w * 0.5f, h * 0.32f))
+      }
+      IosGlyph.TERMINAL -> {
+        roundRect(0.10f, 0.14f, 0.80f, 0.72f, 0.10f)
+        line(0.26f, 0.36f, 0.42f, 0.50f)
+        line(0.42f, 0.50f, 0.26f, 0.64f)
+        line(0.52f, 0.64f, 0.74f, 0.64f)
       }
       IosGlyph.SHIELD -> {
         val p = Path().apply {

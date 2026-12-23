@@ -857,6 +857,7 @@ object RemoteSessionCoordinator {
     val sessionId: String
     fun finishHost()
     fun requestSnapshotForDemote(onCaptured: (Bitmap?) -> Unit)
+    fun releasePointerCaptureForDemote() {}
   }
 
   private class SessionSlot(val session: ActiveSession) {
@@ -1187,6 +1188,32 @@ object RemoteSessionCoordinator {
       var appliedTogglesForConnection = false
       slotRef.statsForwardJob = scope.launch {
         engine.connectionStats.collect {
+          val snap = engine.currentTunnelStatus()
+          if (snap != null && !sessionRef.isExtendMode && snap.punchStrengthUpdatedAtMs > 0L) {
+            val nextStrength = when (snap.punchStrength.trim().lowercase()) {
+              "auto" -> com.ldq.rdp.model.PunchStrength.AUTO
+              "gentle", "standard" -> com.ldq.rdp.model.PunchStrength.GENTLE
+              "aggressive" -> com.ldq.rdp.model.PunchStrength.AGGRESSIVE
+              else -> null
+            }
+            if (nextStrength != null && snap.punchStrengthUpdatedAtMs > sessionRef.profile.punchStrengthUpdatedAtMs) {
+              val cur = sessionRef.profile
+              val adopted = cur.copy(
+                punchStrength = nextStrength,
+                aggressivePunch = nextStrength != com.ldq.rdp.model.PunchStrength.GENTLE,
+                punchStrengthUpdatedAtMs = snap.punchStrengthUpdatedAtMs,
+              )
+              sessionRef.profile = adopted
+              sessionRef.profileFlow.value = adopted
+              if (cur.id.isNotBlank()) {
+                scope.launch(Dispatchers.IO) {
+                  runCatching {
+                    repository.applySyncedPunchStrength(cur.id, nextStrength.wireValue, snap.punchStrengthUpdatedAtMs)
+                  }
+                }
+              }
+            }
+          }
           publishSessionMutation(appCtx)
         }
       }
@@ -1352,6 +1379,7 @@ object RemoteSessionCoordinator {
     synchronized(lock) {
       val slot = sessions[sessionId] ?: return
       val active = slot.session
+      val prev = active.profile
       val synced = if (updated.isAndroidHost && !active.isExtendMode && updated.id == active.profile.id) {
         updated.copy(
           androidKeepUnlocked = active.androidKeepUnlockedFlow.value,
@@ -1367,7 +1395,14 @@ object RemoteSessionCoordinator {
         active.pointerController.sensitivity = synced.physicalMouseSensitivity.coerceIn(0.2f, 2.5f)
       }
       active.engine.setAutoSwitchRelay(synced.autoSwitchRelay)
-      active.engine.setAggressivePunch(synced.aggressivePunch)
+      if (synced.punchStrength != prev.punchStrength || synced.punchStrengthUpdatedAtMs > prev.punchStrengthUpdatedAtMs) {
+        active.engine.setPunchStrength(synced.punchStrength, synced.punchStrengthUpdatedAtMs)
+      } else if (synced.transportMode != prev.transportMode) {
+        active.engine.setAggressivePunch(
+          synced.transportMode == com.ldq.rdp.model.TransportMode.P2P_FIRST &&
+            synced.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE,
+        )
+      }
       recomputeFocusAndAudioLocked(active.scope.coroutineContext.let { null })
       publishActiveSessionsLocked(null)
     }
@@ -1495,10 +1530,17 @@ object RemoteSessionCoordinator {
     if (!Settings.canDrawOverlays(appCtx)) {
       return false
     }
+    val hostToRelease: FullscreenActivityHost?
+    val entered: Boolean
     synchronized(lock) {
       val slot = sessions[sessionId] ?: return false
-      return enterFloatingWindowLocked(appCtx, slot, initialSnapshot, focusIfNewlyShown = true)
+      hostToRelease = fullscreenHost?.takeIf { it.sessionId == sessionId }
+      entered = enterFloatingWindowLocked(appCtx, slot, initialSnapshot, focusIfNewlyShown = true)
     }
+    if (entered) {
+      hostToRelease?.releasePointerCaptureForDemote()
+    }
+    return entered
   }
 
   fun demoteFullscreenSessionToFloating(
@@ -1700,6 +1742,7 @@ object RemoteSessionCoordinator {
       !otherSlot.session.isExtendMode &&
       !otherSlot.session.isFloatingFlow.value
     ) {
+      currentHost.releasePointerCaptureForDemote()
       val capturedTargetId = otherSlot.session.sessionId
       currentHost.requestSnapshotForDemote { snapA ->
         mainHandler.post {
@@ -1708,6 +1751,9 @@ object RemoteSessionCoordinator {
         }
       }
       return
+    }
+    if (currentHost != null && otherId != null) {
+      currentHost.releasePointerCaptureForDemote()
     }
     finishLaunchFullscreenFromFloating(appCtx, sessionId, emptyMap())
   }

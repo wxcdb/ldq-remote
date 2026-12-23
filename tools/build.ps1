@@ -389,21 +389,6 @@ function Sync-VddAssets {
     }
 }
 
-function Find-InnoSetupCompiler {
-    $iscc = Get-Command iscc -ErrorAction SilentlyContinue
-    if ($iscc) { return $iscc.Source }
-
-    $candPaths = @(
-        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
-        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe"
-    )
-    foreach ($p in $candPaths) {
-        if ($p -and (Test-Path $p)) { return $p }
-    }
-    return $null
-}
-
 function Package-WindowsInstaller {
     param(
         [string]$Arch,
@@ -411,19 +396,52 @@ function Package-WindowsInstaller {
         [string]$TargetVersionTag = $VersionTag,
         [string]$TargetWinVer = $WinVer
     )
-    $issFile = Join-Path $RepoRoot "tools\installer\ldq-remote.iss"
-    if (-not (Test-Path $issFile)) {
-        throw "Missing installer script: $issFile"
-    }
-    $isccPath = Find-InnoSetupCompiler
-    if (-not $isccPath) {
-        throw "Inno Setup 6 (ISCC.exe) not found. Install via: winget install --id JRSoftware.InnoSetup"
+    $installerDir = Join-Path $RepoRoot "tools\ldq-remote-installer"
+    if (-not (Test-Path $installerDir -PathType Container)) {
+        throw "Missing native installer module: $installerDir"
     }
     $stageDir = Join-Path $RepoRoot "build\stage\windows-$Arch"
     $distDir = Join-Path $RepoRoot "dist"
+    $objDir = Join-Path $RepoRoot "build\obj\installer"
     New-Item -ItemType Directory -Force $distDir | Out-Null
+    New-Item -ItemType Directory -Force $objDir | Out-Null
+
+    $stubExe = Join-Path $objDir "ldq-setup-$Arch.exe"
+    $packExe = Join-Path $objDir "ldq-pack.exe"
+    $outExe = Join-Path $distDir "ldq-remote-$TargetVersionTag-windows-$Arch-setup.exe"
+
+    Build-GoApp "tools\ldq-remote-installer" ".\cmd\ldq-setup" "windows" $Arch "build\obj\installer\ldq-setup-$Arch.exe" "" "-w -s -H windowsgui" $TargetVersionTag
+
+    Push-Location $installerDir
+    $prevCgo = $env:CGO_ENABLED
+    try {
+        $env:CGO_ENABLED = "0"
+        Invoke-NativeChecked "go build host packager -> build\obj\installer\ldq-pack.exe" {
+            & go build -ldflags="-w -s" -o $packExe ./cmd/ldq-pack
+        }
+    } finally {
+        $env:CGO_ENABLED = $prevCgo
+        Pop-Location
+    }
+
+    $sevenZip = Find-7ZipExe
+    $packArgs = @(
+        "-stub", $stubExe,
+        "-stage", $stageDir,
+        "-repo-root", $RepoRoot,
+        "-version", $TargetNumericCore,
+        "-tag", $TargetVersionTag,
+        "-winver", $TargetWinVer,
+        "-arch", $Arch,
+        "-out", $outExe
+    )
+    if ($sevenZip) {
+        $packArgs += @("-sevenzip", $sevenZip)
+    } else {
+        Write-Warning "7-Zip (7z.exe) not found; falling back to pure-Go LZMA2/XZ compression (slower)"
+    }
     Invoke-NativeChecked "package Windows setup -> dist\ldq-remote-$TargetVersionTag-windows-$Arch-setup.exe" {
-        & $isccPath "/Q" "/DMyRepoRoot=$RepoRoot" "/DMyAppVersion=$TargetNumericCore" "/DMyAppVersionTag=$TargetVersionTag" "/DMyWinVer=$TargetWinVer" "/DMyArch=$Arch" "/DMyStageDir=$stageDir" $issFile
+        & $packExe @packArgs
     }
 }
 
@@ -450,7 +468,7 @@ function Package-WindowsPortable {
     New-Item -ItemType Directory -Force $bundleDir | Out-Null
 
     try {
-        foreach ($binName in @("ldq-remote.exe", "ldq-remote-service.exe", "ldq-remote-streamer.exe", "ldq-remote-viewer.exe")) {
+        foreach ($binName in @("ldq-remote.exe", "ldq-remote-service.exe", "ldq-term-host.exe", "ldq-term-viewer.exe", "ldq-remote-streamer.exe", "ldq-remote-viewer.exe")) {
             $src = Join-Path $stageDir $binName
             if (-not (Test-Path $src -PathType Leaf)) {
                 throw "Missing required portable binary: $src"
@@ -525,6 +543,7 @@ try {
     if ($Target -in @("all", "windows-amd64", "windows-arm64")) {
         Sync-WinRes "tools\ldq-remote-service\cmd\ldq-remote-service"
         Sync-WinRes "tools\ldq-remote"
+        Sync-WinRes "tools\ldq-remote-installer\cmd\ldq-setup"
     }
     if ($Target -eq "p2p-probe") {
         Sync-WinRes "tools\p2p-probe"
@@ -534,8 +553,10 @@ try {
         if (-not $SkipCpp) {
             Invoke-NativeChecked "build ldq-remote-streamer (windows/amd64)" { cmd /c "tools\ldq-remote-streamer\build.bat" }
             Invoke-NativeChecked "build ldq-remote-viewer (windows/amd64)" { cmd /c "tools\ldq-remote-viewer\build.bat" }
+            Invoke-NativeChecked "build ldq-term-viewer (windows/amd64)" { cmd /c "tools\ldq-term-viewer\build.bat" }
         }
         Build-GoApp "tools\ldq-remote-service" ".\cmd\ldq-remote-service" "windows" "amd64" "build\stage\windows-amd64\ldq-remote-service.exe"
+        Build-GoApp "tools\ldq-remote-service" ".\cmd\ldq-term-host" "windows" "amd64" "build\stage\windows-amd64\ldq-term-host.exe"
         Build-GoApp "tools\ldq-remote" "." "windows" "amd64" "build\stage\windows-amd64\ldq-remote.exe" "desktop,production" "-w -s -H windowsgui"
         $vddSrcDir = Ensure-ParsecVddAssets
         Sync-VddAssets $vddSrcDir "build\stage\windows-amd64\vdd"
@@ -551,8 +572,10 @@ try {
         if (-not $SkipCpp) {
             Invoke-NativeChecked "build ldq-remote-streamer (windows/arm64)" { cmd /c "tools\ldq-remote-streamer\build_arm64.bat" }
             Invoke-NativeChecked "build ldq-remote-viewer (windows/arm64)" { cmd /c "tools\ldq-remote-viewer\build_arm64.bat" }
+            Invoke-NativeChecked "build ldq-term-viewer (windows/arm64)" { cmd /c "tools\ldq-term-viewer\build_arm64.bat" }
         }
         Build-GoApp "tools\ldq-remote-service" ".\cmd\ldq-remote-service" "windows" "arm64" "build\stage\windows-arm64\ldq-remote-service.exe"
+        Build-GoApp "tools\ldq-remote-service" ".\cmd\ldq-term-host" "windows" "arm64" "build\stage\windows-arm64\ldq-term-host.exe"
         Build-GoApp "tools\ldq-remote" "." "windows" "arm64" "build\stage\windows-arm64\ldq-remote.exe" "desktop,production" "-w -s -H windowsgui"
         if (-not $SkipInstaller) {
             Package-WindowsInstaller "arm64"

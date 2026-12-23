@@ -296,7 +296,7 @@ function renderStatusOverview(snap) {
   const hostDisplay = snap.hostName || "本机设备";
   const headingEl = document.getElementById("hostTitleHeading");
   if (headingEl) {
-    headingEl.textContent = snap.hostName ? `${hostDisplay} · 设备` : "设备";
+    headingEl.textContent = snap.hostName ? `${hostDisplay} · 我的设备` : "我的设备";
   }
   const controlledTag = document.getElementById("hostControlledTag");
   if (controlledTag) {
@@ -340,6 +340,7 @@ function renderStatusOverview(snap) {
     }
   }
   renderLocalControlledCard(snap);
+  renderLocalTerminalsCard(snap);
   startBtn.disabled = running || !snap.tunnelExeFound;
   startBtn.classList.toggle("hidden", running);
   stopBtn.disabled = !snap.serviceInstalled || !running;
@@ -604,6 +605,25 @@ function isProfileIdleAccessDenied(p, st, isActiveHost = false) {
   return !isActiveHost && Boolean(st?.online) && (Boolean(st?.controlDenied) || Boolean(st?.idleAccessDenied));
 }
 
+function isProfileIdleTerminalAllowed(p, st, isActiveHost = false) {
+  if (isActiveHost) return true;
+  return Boolean(st?.online) && !Boolean(st?.controlDenied) && Boolean(st?.idleTerminalAllowed);
+}
+
+function isTerminalSupportedTargetProfile(p, st) {
+  const os = String(st?.hostOs || p?.hostOs || "").trim().toLowerCase();
+  return !os || os === "windows" || os === "win" || os === "win32" || os === "darwin" || os === "macos" || os === "mac";
+}
+
+function isTerminalWindowOpenForProfile(profileId, snap = currentClientSnap) {
+  const list = Array.isArray(snap?.openTerminalProfileIds) ? snap.openTerminalProfileIds : [];
+  return Boolean(profileId) && list.includes(profileId);
+}
+
+function terminalSvgIcon(size = 15, fill = "currentColor") {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${fill}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 5.2 4 H 18.8 A 2.6 2.6 0 0 1 21.4 6.6 V 17.4 A 2.6 2.6 0 0 1 18.8 20 H 5.2 A 2.6 2.6 0 0 1 2.6 17.4 V 6.6 A 2.6 2.6 0 0 1 5.2 4 Z"/><path d="M 7.2 8.8 L 10.8 12.0 L 7.2 15.2"/><path d="M 12.6 15.6 H 16.8"/></svg>`;
+}
+
 async function setPeerControlAllowed(fp, allowed, controlEl = null) {
   const api = appApi();
   if (!api || !api.SetClientControlAllowed) return;
@@ -645,6 +665,34 @@ async function setPeerIdleAccessAllowed(fp, allowed, controlEl = null) {
       allowed
         ? "已允许未远控本机时查看文件或转发端口"
         : "已限制仅在远控本机时可查看文件或转发端口"
+    );
+  } catch (err) {
+    if (controlEl && "checked" in controlEl) {
+      controlEl.checked = !allowed;
+    }
+    showToast(`权限设置失败：${err?.message || err}`, true);
+  } finally {
+    if (controlEl) controlEl.disabled = false;
+  }
+}
+
+async function setPeerIdleTerminalAllowed(fp, allowed, controlEl = null) {
+  const api = appApi();
+  if (!api || !api.SetClientIdleTerminalAllowed) return;
+  if (controlEl) controlEl.disabled = true;
+  try {
+    const nextSnap = await api.SetClientIdleTerminalAllowed(fp, Boolean(allowed));
+    currentSnapshot = nextSnap;
+    syncFormFromSnapshot(nextSnap);
+    renderStatusOverview(nextSnap);
+    if (currentClientSnap) {
+      lastRemoteHostsRenderKey = null;
+      renderRemoteClientUI(currentClientSnap);
+    }
+    showToast(
+      allowed
+        ? "已允许未远控本机时使用终端"
+        : "已限制仅在远控本机时可使用终端"
     );
   } catch (err) {
     if (controlEl && "checked" in controlEl) {
@@ -759,12 +807,19 @@ function renderClients(clients) {
     permBtn.onclick = () => setPeerControlAllowed(item.fingerprint, Boolean(item.controlDenied), permBtn);
 
     let idlePermBtn = null;
+    let idleTermBtn = null;
     if (!item.controlDenied) {
       idlePermBtn = document.createElement("button");
       idlePermBtn.className = `btn btn-xs ${item.idleAccessDenied ? "btn-primary" : "btn-outline"}`;
       idlePermBtn.textContent = item.idleAccessDenied ? "允许未远控文件/端口" : "仅远控时文件/端口";
       idlePermBtn.title = "是否允许未远控本机时查看文件或转发端口";
       idlePermBtn.onclick = () => setPeerIdleAccessAllowed(item.fingerprint, Boolean(item.idleAccessDenied), idlePermBtn);
+
+      idleTermBtn = document.createElement("button");
+      idleTermBtn.className = `btn btn-xs ${!item.idleTerminalAllowed ? "btn-primary" : "btn-outline"}`;
+      idleTermBtn.textContent = item.idleTerminalAllowed ? "仅远控时终端" : "允许未远控终端";
+      idleTermBtn.title = "是否允许未远控本机时使用终端";
+      idleTermBtn.onclick = () => setPeerIdleTerminalAllowed(item.fingerprint, !Boolean(item.idleTerminalAllowed), idleTermBtn);
     }
 
     const renameBtn = document.createElement("button");
@@ -793,6 +848,9 @@ function renderClients(clients) {
     actions.appendChild(permBtn);
     if (idlePermBtn) {
       actions.appendChild(idlePermBtn);
+    }
+    if (idleTermBtn) {
+      actions.appendChild(idleTermBtn);
     }
     actions.appendChild(renameBtn);
     actions.appendChild(rmBtn);
@@ -1020,6 +1078,7 @@ function getRelayPoolViewApi() {
   return window.LdqRelayPoolView || {
     FREE_P2P_GROUP_ID: "__ldq_free_p2p__",
     FREE_P2P_GROUP_NAME: "LDQ免费P2P节点",
+    hasFreeP2PEntries: (pool) => Array.isArray(pool) && pool.some((e) => Boolean(String(e?.presetKey || "").trim())),
     buildDisplayRelayPoolRows: (pool) => (Array.isArray(pool) ? pool.map((e) => ({ ...e, isFreeGroup: false, memberIds: [e.id] })) : []),
     isDisplayRelaySelected: (item, ids) => (Array.isArray(ids) ? ids.includes(item?.id) : false),
     toggleDisplayRelaySelection: (item, ids) => {
@@ -1155,8 +1214,17 @@ function createRelayPoolManager({ listId, addBtnId, syncBtnId }) {
 
   const getListEl = () => document.getElementById(listId);
 
+  const updateSyncBtnVisibility = (pool) => {
+    const syncBtn = syncBtnId ? document.getElementById(syncBtnId) : null;
+    if (!syncBtn) return;
+    const hasFree = getRelayPoolViewApi().hasFreeP2PEntries(pool);
+    syncBtn.hidden = hasFree;
+    syncBtn.style.display = hasFree ? "none" : "";
+  };
+
   const syncFromPool = (pool, force = false) => {
     const clean = Array.isArray(pool) ? pool : [];
+    updateSyncBtnVisibility(clean);
     if (!force && hasPendingEdits()) return;
     pendingConfirmDeleteId = "";
     const displayRows = getRelayPoolViewApi().buildDisplayRelayPoolRows(clean);
@@ -1480,7 +1548,7 @@ function createRelayPoolManager({ listId, addBtnId, syncBtnId }) {
     syncingFreeNodes = true;
     if (syncBtn) {
       syncBtn.disabled = true;
-      syncBtn.textContent = "同步中...";
+      syncBtn.textContent = "添加中...";
     }
     try {
       const res = await api.SyncFreeP2PNodes();
@@ -1500,15 +1568,16 @@ function createRelayPoolManager({ listId, addBtnId, syncBtnId }) {
       if (res.hostSyncPending) {
         setDirty(true);
       }
-      showToast(res.message || "已同步 LDQ 免费 P2P 节点");
+      showToast(res.message || "已添加 LDQ 免费 P2P 节点");
     } catch (err) {
-      showToast(`同步失败：${err?.message || err}`, true);
+      showToast(`添加失败：${err?.message || err}`, true);
     } finally {
       syncingFreeNodes = false;
       if (syncBtn) {
         syncBtn.disabled = false;
-        syncBtn.textContent = "同步LDQ免费P2P节点";
+        syncBtn.textContent = "添加LDQ免费P2P节点";
       }
+      updateSyncBtnVisibility(currentRelayPool);
     }
   };
 
@@ -1521,6 +1590,7 @@ function createRelayPoolManager({ listId, addBtnId, syncBtnId }) {
     if (syncBtn) {
       syncBtn.onclick = () => { void syncFreeNodes(); };
     }
+    updateSyncBtnVisibility(currentRelayPool);
   };
 
   return { wire, syncFromPool, hasPendingEdits, addDraftRow };
@@ -2663,6 +2733,99 @@ async function kickLocalController(sessionId = "") {
   }
 }
 
+function readStoredCollapseFlag(storageKey) {
+  try {
+    return localStorage.getItem(storageKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredCollapseFlag(storageKey, collapsed) {
+  try {
+    localStorage.setItem(storageKey, collapsed ? "1" : "0");
+  } catch {}
+}
+
+function applyBannerCollapseUI({ cardId, headId, listId, toggleId, collapsed, itemLabel }) {
+  const card = document.getElementById(cardId);
+  const headEl = document.getElementById(headId);
+  const listEl = document.getElementById(listId);
+  const toggleBtn = document.getElementById(toggleId);
+  const isCollapsed = Boolean(collapsed);
+  if (card) card.classList.toggle("is-collapsed", isCollapsed);
+  if (listEl) listEl.classList.toggle("hidden", isCollapsed);
+  if (headEl) headEl.title = isCollapsed ? `点击展开${itemLabel}` : `点击收起${itemLabel}`;
+  if (toggleBtn) {
+    const label = isCollapsed ? `展开${itemLabel}` : `收起${itemLabel}`;
+    toggleBtn.classList.toggle("is-collapsed", isCollapsed);
+    toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    toggleBtn.setAttribute("aria-label", label);
+    toggleBtn.title = isCollapsed ? "展开列表" : "收起列表";
+  }
+}
+
+let localControlledCollapsed = readStoredCollapseFlag("ldq_local_controlled_collapsed");
+let activeRemoteCollapsed = readStoredCollapseFlag("ldq_active_remote_collapsed");
+let activePortForwardCollapsed = readStoredCollapseFlag("ldq_active_port_forward_collapsed");
+
+function applyLocalControlledCollapseUI() {
+  applyBannerCollapseUI({
+    cardId: "localControlledCard",
+    headId: "localControlledCardHead",
+    listId: "localControlledList",
+    toggleId: "toggleLocalControlledBtn",
+    collapsed: localControlledCollapsed,
+    itemLabel: "被控列表",
+  });
+}
+
+function toggleLocalControlledCollapsed() {
+  localControlledCollapsed = !localControlledCollapsed;
+  writeStoredCollapseFlag("ldq_local_controlled_collapsed", localControlledCollapsed);
+  applyLocalControlledCollapseUI();
+  if (!localControlledCollapsed && currentSnapshot) {
+    renderLocalControlledCard(currentSnapshot);
+  }
+}
+
+function applyActiveRemoteCollapseUI() {
+  applyBannerCollapseUI({
+    cardId: "activeRemoteCard",
+    headId: "activeRemoteCardHead",
+    listId: "activeRemoteSessionList",
+    toggleId: "toggleActiveRemoteBtn",
+    collapsed: activeRemoteCollapsed,
+    itemLabel: "远控列表",
+  });
+}
+
+function toggleActiveRemoteCollapsed() {
+  activeRemoteCollapsed = !activeRemoteCollapsed;
+  writeStoredCollapseFlag("ldq_active_remote_collapsed", activeRemoteCollapsed);
+  applyActiveRemoteCollapseUI();
+  if (!activeRemoteCollapsed) {
+    renderActiveRemoteCard(getActiveSessions());
+  }
+}
+
+function applyActivePortForwardCollapseUI() {
+  applyBannerCollapseUI({
+    cardId: "activePortForwardCard",
+    headId: "activePortForwardCardHead",
+    listId: "activePortForwardList",
+    toggleId: "toggleActivePortForwardBtn",
+    collapsed: activePortForwardCollapsed,
+    itemLabel: "端口映射列表",
+  });
+}
+
+function toggleActivePortForwardCollapsed() {
+  activePortForwardCollapsed = !activePortForwardCollapsed;
+  writeStoredCollapseFlag("ldq_active_port_forward_collapsed", activePortForwardCollapsed);
+  applyActivePortForwardCollapseUI();
+}
+
 function renderLocalControlledCard(snap) {
   const card = document.getElementById("localControlledCard");
   const iconEl = document.getElementById("localControlledIcon");
@@ -2676,10 +2839,12 @@ function renderLocalControlledCard(snap) {
   if (!controlled) {
     card.classList.add("hidden");
     listEl.innerHTML = "";
+    if (kickAllBtn) kickAllBtn.classList.add("hidden");
     syncControlledElapsedTimer();
     return;
   }
 
+  const canKickFallback = Boolean(snap?.pipeConnected && snap?.hostRunning);
   card.classList.remove("hidden");
   if (iconEl) {
     iconEl.innerHTML = controlledStatusSvgIcon(15, "currentColor");
@@ -2693,11 +2858,17 @@ function renderLocalControlledCard(snap) {
     }
   }
   if (kickAllBtn) {
-    const showAll = ctrls.length > 1;
+    const showAll = ctrls.length > 0 || canKickFallback;
     kickAllBtn.classList.toggle("hidden", !showAll);
     kickAllBtn.disabled = Boolean(localKickingSessionId);
     kickAllBtn.textContent = localKickingSessionId === "__ALL__" ? "断开中..." : "全部断开";
     kickAllBtn.onclick = () => void kickLocalController("");
+  }
+
+  applyLocalControlledCollapseUI();
+  if (localControlledCollapsed) {
+    syncControlledElapsedTimer();
+    return;
   }
 
   const localFp = currentClientSnap?.localFingerprint || "";
@@ -2717,7 +2888,6 @@ function renderLocalControlledCard(snap) {
       listEl.appendChild(row);
     });
   } else {
-    const canKickFallback = Boolean(snap?.pipeConnected && snap?.hostRunning);
     const fallbackRow = buildControllerRowElement({
       deviceName: "远程控制端",
       deviceType: "pc",
@@ -2732,6 +2902,401 @@ function renderLocalControlledCard(snap) {
     listEl.appendChild(fallbackRow);
   }
   syncControlledElapsedTimer();
+}
+
+let localKillingTerminalId = "";
+let localRenamingTerminalId = "";
+let localDraggingTerminalId = "";
+let localTerminalsCollapsed = (() => {
+  try {
+    return localStorage.getItem("ldq_local_terminals_collapsed") === "1";
+  } catch {
+    return false;
+  }
+})();
+
+function applyLocalTerminalsCollapseUI() {
+  const card = document.getElementById("localTerminalsCard");
+  const headEl = document.getElementById("localTerminalsCardHead");
+  const listEl = document.getElementById("localTerminalsList");
+  const toggleBtn = document.getElementById("toggleLocalTerminalsBtn");
+  const collapsed = Boolean(localTerminalsCollapsed);
+  if (card) card.classList.toggle("is-collapsed", collapsed);
+  if (listEl) listEl.classList.toggle("hidden", collapsed);
+  if (headEl) headEl.title = collapsed ? "点击展开终端列表" : "点击收起终端列表";
+  if (toggleBtn) {
+    const label = collapsed ? "展开终端列表" : "收起终端列表";
+    toggleBtn.classList.toggle("is-collapsed", collapsed);
+    toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggleBtn.setAttribute("aria-label", label);
+    toggleBtn.title = collapsed ? "展开列表" : "收起列表";
+  }
+}
+
+function toggleLocalTerminalsCollapsed() {
+  localTerminalsCollapsed = !localTerminalsCollapsed;
+  try {
+    localStorage.setItem("ldq_local_terminals_collapsed", localTerminalsCollapsed ? "1" : "0");
+  } catch {}
+  if (localTerminalsCollapsed) {
+    localRenamingTerminalId = "";
+    applyLocalTerminalsCollapseUI();
+    return;
+  }
+  applyLocalTerminalsCollapseUI();
+  if (currentSnapshot) {
+    renderLocalTerminalsCard(currentSnapshot);
+  }
+}
+
+async function reorderLocalTerminalSessions(sessionIds) {
+  const api = appApi();
+  if (!api || !api.ReorderLocalTerminalSessions || !Array.isArray(sessionIds) || sessionIds.length < 2) return;
+  try {
+    const nextSnap = await api.ReorderLocalTerminalSessions(sessionIds);
+    currentSnapshot = nextSnap;
+    renderStatusOverview(nextSnap);
+  } catch (err) {
+    showToast(`调整终端顺序失败：${err?.message || err}`, true);
+    if (currentSnapshot) renderLocalTerminalsCard(currentSnapshot);
+  }
+}
+
+async function renameLocalTerminalSession(sessionId, title) {
+  const api = appApi();
+  if (!api || !api.RenameLocalTerminalSession || !sessionId) return;
+  try {
+    const nextSnap = await api.RenameLocalTerminalSession(sessionId, String(title || "").trim());
+    currentSnapshot = nextSnap;
+    renderStatusOverview(nextSnap);
+  } catch (err) {
+    showToast(`重命名终端失败：${err?.message || err}`, true);
+  }
+}
+
+async function killLocalTerminalSession(sessionId = "") {
+  const api = appApi();
+  if (!api || !api.KillLocalTerminalSession || localKillingTerminalId) return;
+  localKillingTerminalId = sessionId || "__ALL__";
+  if (currentSnapshot) renderLocalTerminalsCard(currentSnapshot);
+  try {
+    const nextSnap = await api.KillLocalTerminalSession(sessionId || "*");
+    currentSnapshot = nextSnap;
+    renderStatusOverview(nextSnap);
+    showToast(sessionId ? "已结束该远程终端会话" : "已结束本机所有远程终端会话");
+  } catch (err) {
+    showToast(`结束终端失败：${err?.message || err}`, true);
+  } finally {
+    localKillingTerminalId = "";
+    if (currentSnapshot) renderLocalTerminalsCard(currentSnapshot);
+  }
+}
+
+function formatTerminalElapsed(createdAtMs) {
+  const sec = Math.max(0, Math.floor((Date.now() - Number(createdAtMs || 0)) / 1000));
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} 分钟`;
+  const hr = Math.floor(min / 60);
+  return `${hr} 小时 ${min % 60} 分`;
+}
+
+async function openLocalTerminalWindow(focusSessionId = "") {
+  const api = appApi();
+  if (!api || !api.OpenLocalTerminalWindow) return;
+  try {
+    await api.OpenLocalTerminalWindow(String(focusSessionId || "").trim());
+  } catch (err) {
+    showToast(`打开本机终端失败：${err?.message || err}`, true);
+  }
+}
+
+async function openLocalTerminalSession(sessionId, title) {
+  const api = appApi();
+  if (!api || !api.OpenLocalTerminalSession || !sessionId) return;
+  try {
+    await api.OpenLocalTerminalSession(sessionId, String(title || "").trim());
+  } catch (err) {
+    showToast(`打开本机终端失败：${err?.message || err}`, true);
+  }
+}
+
+async function openLocalTerminalSessionInHost(sessionId, title) {
+  const api = appApi();
+  if (!api || !api.OpenLocalTerminalSessionInHost || !sessionId) return;
+  try {
+    await api.OpenLocalTerminalSessionInHost(sessionId, String(title || "").trim());
+  } catch (err) {
+    showToast(`打开外部终端失败：${err?.message || err}`, true);
+  }
+}
+
+async function installWindowsTerminalProfile() {
+  const api = appApi();
+  if (!api || !api.InstallWindowsTerminalProfile) return;
+  try {
+    await api.InstallWindowsTerminalProfile();
+    showToast("已向 Windows Terminal 添加「LDQ 远程托管终端」配置");
+  } catch (err) {
+    showToast(`配置失败：${err?.message || err}`, true);
+  }
+}
+
+function renderLocalTerminalsCard(snap) {
+  const card = document.getElementById("localTerminalsCard");
+  const iconEl = document.getElementById("localTerminalsIcon");
+  const countTag = document.getElementById("localTerminalsCountTag");
+  const wtBtn = document.getElementById("installWtProfileBtn");
+  const killAllBtn = document.getElementById("killAllLocalTerminalsBtn");
+  const listEl = document.getElementById("localTerminalsList");
+  if (!card || !listEl) return;
+
+  const list = Array.isArray(snap?.activeTerminalSessions)
+    ? snap.activeTerminalSessions.filter((s) => s && s.state === "running")
+    : [];
+  if (list.length === 0) {
+    card.classList.add("hidden");
+    listEl.innerHTML = "";
+    return;
+  }
+
+  card.classList.remove("hidden");
+  if (iconEl) iconEl.innerHTML = terminalSvgIcon(15, "currentColor");
+  if (countTag) {
+    countTag.textContent = `${list.length} 个`;
+    countTag.classList.remove("hidden");
+  }
+  const isDarwinLocal = normalizeHostOSClient(snap?.hostOs) === "darwin";
+  if (wtBtn) {
+    wtBtn.classList.toggle("hidden", isDarwinLocal);
+    wtBtn.onclick = () => void installWindowsTerminalProfile();
+  }
+  if (killAllBtn) {
+    killAllBtn.classList.toggle("hidden", list.length <= 1);
+    killAllBtn.disabled = Boolean(localKillingTerminalId);
+    killAllBtn.textContent = localKillingTerminalId === "__ALL__" ? "结束中..." : "全部结束";
+    killAllBtn.onclick = () => void killLocalTerminalSession("");
+  }
+
+  applyLocalTerminalsCollapseUI();
+  if (localTerminalsCollapsed) {
+    return;
+  }
+
+  if (localDraggingTerminalId) {
+    return;
+  }
+  if (localRenamingTerminalId && list.some((s) => s.sessionId === localRenamingTerminalId)) {
+    return;
+  }
+  localRenamingTerminalId = "";
+
+  listEl.innerHTML = "";
+  list.forEach((ts) => {
+    const row = document.createElement("div");
+    row.className = "active-pf-item local-term-item";
+    row.dataset.sessionId = ts.sessionId;
+
+    if (list.length > 1) {
+      const handle = document.createElement("span");
+      handle.className = "local-term-drag-handle";
+      handle.title = "按住上下拖动调整顺序，同步至控制端";
+      handle.innerHTML = `<svg viewBox="0 0 1024 1024" width="14" height="14" aria-hidden="true"><path d="M153.6 237.056a32.256 32.256 0 0 1 0-64h716.8a32.256 32.256 0 0 1 0 64z m0 307.2a32.256 32.256 0 0 1 0-64h716.8a32.256 32.256 0 0 1 0 64z m0 307.2a32.256 32.256 0 0 1 0-64h716.8a32.256 32.256 0 0 1 0 64z" fill="currentColor"></path></svg>`;
+      row.appendChild(handle);
+
+      row.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 || localRenamingTerminalId) return;
+        const t = ev.target;
+        if (t && (t.closest("button") || t.closest("input") || t.closest("a"))) return;
+        // Prevent WKWebView on macOS from starting native text selection across rows while dragging.
+        ev.preventDefault();
+        const startY = ev.clientY;
+        const pointerId = ev.pointerId;
+        let dragging = false;
+        let initialIds = Array.from(listEl.querySelectorAll(".local-term-item")).map((el) => el.dataset.sessionId || "");
+        let lastAnchorY = startY;
+
+        const onSelectStart = (sev) => {
+          sev.preventDefault();
+        };
+
+        const onMove = (mev) => {
+          if (mev.pointerId !== pointerId) return;
+          if (!dragging) {
+            if (Math.abs(mev.clientY - startY) < 6) return;
+            dragging = true;
+            localDraggingTerminalId = ts.sessionId;
+            row.classList.add("is-dragging");
+            document.body.classList.add("is-reordering-local-terms");
+            try { window.getSelection?.()?.removeAllRanges?.(); } catch (_) {}
+            try { row.setPointerCapture(pointerId); } catch (_) {}
+          }
+          mev.preventDefault();
+          const dy = mev.clientY - lastAnchorY;
+          row.style.transform = `translateY(${dy}px)`;
+
+          const siblings = Array.from(listEl.querySelectorAll(".local-term-item"));
+          const myIdx = siblings.indexOf(row);
+          if (myIdx < 0) return;
+          const prev = myIdx > 0 ? siblings[myIdx - 1] : null;
+          const next = myIdx < siblings.length - 1 ? siblings[myIdx + 1] : null;
+          if (prev) {
+            const pr = prev.getBoundingClientRect();
+            if (mev.clientY < pr.top + pr.height * 0.5) {
+              const oldTop = row.getBoundingClientRect().top;
+              listEl.insertBefore(row, prev);
+              lastAnchorY += row.getBoundingClientRect().top - oldTop;
+              row.style.transform = `translateY(${mev.clientY - lastAnchorY}px)`;
+              return;
+            }
+          }
+          if (next) {
+            const nr = next.getBoundingClientRect();
+            if (mev.clientY > nr.top + nr.height * 0.5) {
+              const oldTop = row.getBoundingClientRect().top;
+              listEl.insertBefore(row, next.nextSibling);
+              lastAnchorY += row.getBoundingClientRect().top - oldTop;
+              row.style.transform = `translateY(${mev.clientY - lastAnchorY}px)`;
+            }
+          }
+        };
+
+        const finish = (fev) => {
+          if (fev && fev.pointerId !== pointerId) return;
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", finish);
+          window.removeEventListener("pointercancel", finish);
+          document.removeEventListener("selectstart", onSelectStart);
+          document.body.classList.remove("is-reordering-local-terms");
+          if (!dragging) return;
+          dragging = false;
+          row.classList.remove("is-dragging");
+          row.style.transform = "";
+          try { row.releasePointerCapture(pointerId); } catch (_) {}
+          const nextIds = Array.from(listEl.querySelectorAll(".local-term-item")).map((el) => el.dataset.sessionId || "").filter(Boolean);
+          localDraggingTerminalId = "";
+          const changed = nextIds.length === initialIds.length && nextIds.some((id, i) => id !== initialIds[i]);
+          if (changed) {
+            void reorderLocalTerminalSessions(nextIds);
+          } else if (currentSnapshot) {
+            renderLocalTerminalsCard(currentSnapshot);
+          }
+        };
+
+        document.addEventListener("selectstart", onSelectStart);
+        window.addEventListener("pointermove", onMove, { passive: false });
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+      });
+    }
+
+    const main = document.createElement("div");
+    main.className = "active-pf-meta";
+    const titleRow = document.createElement("div");
+    titleRow.className = "utility-title-row";
+    const nameEl = document.createElement("span");
+    nameEl.className = "switch-title";
+    const defaultShellLbl = isDarwinLocal ? "Zsh" : "PowerShell";
+    const defaultPrivPrefix = isDarwinLocal ? "root:" : "管理员:";
+    const displayTitle = ts.title || (ts.elevated ? `${defaultPrivPrefix}${ts.shellLabel || defaultShellLbl}` : (ts.shellLabel || defaultShellLbl));
+    nameEl.textContent = displayTitle;
+    nameEl.title = "双击重命名，同步至控制端";
+    nameEl.style.cursor = "text";
+    nameEl.addEventListener("dblclick", (ev) => {
+      ev.stopPropagation();
+      if (localRenamingTerminalId === ts.sessionId) return;
+      localRenamingTerminalId = ts.sessionId;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "input input-sm";
+      input.value = ts.title || displayTitle;
+      input.maxLength = 96;
+      input.style.cssText = "height:24px;min-width:140px;max-width:320px;padding:0 6px;font-size:12.5px;";
+      let done = false;
+      const finish = (commit) => {
+        if (done) return;
+        done = true;
+        const nextVal = input.value.trim();
+        localRenamingTerminalId = "";
+        if (commit && nextVal !== (ts.title || "")) {
+          void renameLocalTerminalSession(ts.sessionId, nextVal);
+        } else if (currentSnapshot) {
+          renderLocalTerminalsCard(currentSnapshot);
+        }
+      };
+      input.addEventListener("keydown", (kev) => {
+        if (kev.key === "Enter") {
+          kev.preventDefault();
+          finish(true);
+        } else if (kev.key === "Escape") {
+          kev.preventDefault();
+          finish(false);
+        }
+      });
+      input.addEventListener("blur", () => finish(true));
+      titleRow.replaceChild(input, nameEl);
+      input.focus();
+      input.select();
+    });
+    titleRow.appendChild(nameEl);
+
+    const stateTag = document.createElement("span");
+    stateTag.className = `tag ${ts.attachedCount > 0 ? "tag-success" : ""}`;
+    stateTag.textContent = ts.attachedCount > 0 ? "使用中" : "后台运行";
+    titleRow.appendChild(stateTag);
+
+    if (ts.elevated) {
+      const admTag = document.createElement("span");
+      admTag.className = "tag tag-info";
+      admTag.textContent = isDarwinLocal ? "root" : "管理员";
+      titleRow.appendChild(admTag);
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "switch-sub";
+    const parts = [];
+    if (ts.ownerName) parts.push(`创建端：${ts.ownerName}`);
+    if (ts.username) parts.push(`用户：${ts.username}`);
+    if (ts.pid) parts.push(`PID ${ts.pid}`);
+    if (ts.createdAtMs) parts.push(`已运行 ${formatTerminalElapsed(ts.createdAtMs)}`);
+    sub.textContent = parts.join(" · ");
+
+    main.appendChild(titleRow);
+    main.appendChild(sub);
+
+    const actions = document.createElement("div");
+    actions.className = "btn-row";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btn btn-xs btn-outline";
+    openBtn.title = "在 LDQ 本机终端窗口中打开（若已打开则聚焦并切换标签页）";
+    openBtn.textContent = "在本机打开";
+    openBtn.onclick = () => void openLocalTerminalSession(ts.sessionId, displayTitle);
+    actions.appendChild(openBtn);
+
+    const hostOpenBtn = document.createElement("button");
+    hostOpenBtn.type = "button";
+    hostOpenBtn.className = "btn btn-xs btn-outline";
+    hostOpenBtn.title = isDarwinLocal
+      ? "备选：在 macOS Terminal.app 中接管"
+      : "备选：在 Windows Terminal 中接管";
+    hostOpenBtn.textContent = isDarwinLocal ? "终端App" : "WT 打开";
+    hostOpenBtn.onclick = () => void openLocalTerminalSessionInHost(ts.sessionId, displayTitle);
+    actions.appendChild(hostOpenBtn);
+
+    const killBtn = document.createElement("button");
+    killBtn.type = "button";
+    killBtn.className = "btn btn-xs btn-danger-outline";
+    const killing = localKillingTerminalId === ts.sessionId || localKillingTerminalId === "__ALL__";
+    killBtn.disabled = Boolean(localKillingTerminalId);
+    killBtn.textContent = killing ? "结束中..." : "结束";
+    killBtn.onclick = () => void killLocalTerminalSession(ts.sessionId);
+    actions.appendChild(killBtn);
+
+    row.appendChild(main);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
 }
 
 async function handleKickControlledSession(profileId, sessionId, panelPrefix = "dd") {
@@ -2831,7 +3396,7 @@ function renderControlledStatusPanel(profileId, panelPrefix = "dd") {
 }
 
 function controlledStatusSvgIcon(size = 12, color = "#38bdf8") {
-  return `<svg viewBox="0 0 1024 1024" width="${size}" height="${size}" fill="${color}" aria-hidden="true"><path d="M704 512a128 128 0 0 1 128 128v128a128 128 0 0 1-128 128H320a128 128 0 0 1-128-128v-128a128 128 0 0 1 128-128h384z m-336 128a48 48 0 1 0 0 96 48 48 0 0 0 0-96zM512 313.6c61.632 0 119.552 24.32 162.368 66.944a38.4 38.4 0 1 1-54.08 54.528A152.96 152.96 0 0 0 512 390.4a152.96 152.96 0 0 0-108.928 45.312 38.4 38.4 0 1 1-54.528-54.08A229.76 229.76 0 0 1 512 313.6z m0-192c113.28 0 219.52 44.8 298.24 123.264a38.4 38.4 0 1 1-54.272 54.4A344.32 344.32 0 0 0 512 198.4a344.32 344.32 0 0 0-244.8 101.632 38.4 38.4 0 1 1-54.4-54.208A421.12 421.12 0 0 1 512 121.6z"/></svg>`;
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 7 13 H 17 A 2.4 2.4 0 0 1 19.4 15.4 V 18 A 2.4 2.4 0 0 1 17 20.4 H 7 A 2.4 2.4 0 0 1 4.6 18 V 15.4 A 2.4 2.4 0 0 1 7 13 Z"/><path d="M 8.7 8.7 A 4.6 4.6 0 0 1 15.3 8.7"/><path d="M 5.9 5.9 A 8.6 8.6 0 0 1 18.1 5.9"/><path d="M 7.4 16.7 A 1.1 1.1 0 1 0 9.5 16.7 A 1.1 1.1 0 1 0 7.4 16.7 Z" fill="${color}" stroke="none"/></svg>`;
 }
 
 function findRemoteProfileById(profileId) {
@@ -3039,6 +3604,10 @@ function applyDetailHeroStatusBadge(el, p, st, isActiveHost, sess, isProbing = f
   el.innerHTML = `<span class="dot dot-muted"></span><span>待配对</span>`;
 }
 
+function isAuthCanceledError(err) {
+  return String(err?.message || err || "").includes("AUTH_CANCELED");
+}
+
 async function launchOrFocusRemoteProfile(p, opts = {}) {
   if (!p?.id) return;
   const activeSess = findActiveSessionByProfileId(p.id);
@@ -3081,7 +3650,9 @@ async function launchOrFocusRemoteProfile(p, opts = {}) {
       }
       opts.onSuccess?.();
     } catch (err) {
-      showToast(`连接失败：${err?.message || err}`, true);
+      if (!isAuthCanceledError(err)) {
+        showToast(`连接失败：${err?.message || err}`, true);
+      }
     } finally {
       opts.onBusyChange?.(false);
     }
@@ -3244,6 +3815,7 @@ function renderDeviceDetailCard() {
   const allowCtrlToggle = document.getElementById("ddAllowControlToggle");
   const allowIdleWrap = document.getElementById("ddAllowIdleAccessWrap");
   const allowIdleToggle = document.getElementById("ddAllowIdleAccessToggle");
+  const allowIdleTermToggle = document.getElementById("ddAllowIdleTerminalToggle");
   const { matchedByProfileId } = computeUnifiedClientMatches(
     currentClientSnap?.profiles || [],
     currentSnapshot?.authorizedClients || []
@@ -3262,9 +3834,18 @@ function renderDeviceDetailCard() {
           allowIdleToggle.checked = !matchedAuth.idleAccessDenied;
           allowIdleToggle.disabled = isConnecting || ddFileConnecting;
           allowIdleToggle.onchange = (ev) => setPeerIdleAccessAllowed(matchedAuth.fingerprint, Boolean(ev.target.checked), allowIdleToggle);
+          if (allowIdleTermToggle) {
+            allowIdleTermToggle.checked = Boolean(matchedAuth.idleTerminalAllowed);
+            allowIdleTermToggle.disabled = isConnecting || ddFileConnecting;
+            allowIdleTermToggle.onchange = (ev) => setPeerIdleTerminalAllowed(matchedAuth.fingerprint, Boolean(ev.target.checked), allowIdleTermToggle);
+          }
         } else {
           allowIdleToggle.checked = false;
           allowIdleToggle.onchange = null;
+          if (allowIdleTermToggle) {
+            allowIdleTermToggle.checked = false;
+            allowIdleTermToggle.onchange = null;
+          }
         }
       }
     } else {
@@ -3274,14 +3855,26 @@ function renderDeviceDetailCard() {
         allowIdleToggle.checked = false;
         allowIdleToggle.onchange = null;
       }
+      if (allowIdleTermToggle) {
+        allowIdleTermToggle.checked = false;
+        allowIdleTermToggle.onchange = null;
+      }
     }
   }
 
   const controlledFilePeer = findActiveControlledFilePeerForProfile(p, matchedAuth);
   const hasControlledFilePeer = Boolean(controlledFilePeer);
   const idleAccessDenied = isProfileIdleAccessDenied(p, st, isActiveHost);
+  const idleTerminalAllowed = isProfileIdleTerminalAllowed(p, st, isActiveHost);
+  const isWinTarget = isTerminalSupportedTargetProfile(p, st);
   const canFileBase = canOpenStandaloneFileTransferForProfile(p);
   const canFile = hasControlledFilePeer || (heroEnabled && canFileBase && !controlDenied && !idleAccessDenied);
+  const canTerminal = heroEnabled && canFileBase && isWinTarget && !controlDenied && idleTerminalAllowed;
+  const termWindowOpen = isTerminalWindowOpenForProfile(p.id);
+  const termDot = document.getElementById("ddTerminalDot");
+  if (termDot) {
+    termDot.classList.toggle("hidden", !termWindowOpen);
+  }
   const pfEntry = findStandalonePortForward(p.id);
   const pfDot = document.getElementById("ddPortForwardDot");
   if (pfDot) {
@@ -3289,7 +3882,24 @@ function renderDeviceDetailCard() {
   }
   document.querySelectorAll("#ddTilesRow .dd-tile").forEach((tileBtn) => {
     const kind = tileBtn.dataset.tile;
-    if (kind === "FILE_TRANSFER") {
+    if (kind === "TERMINAL") {
+      tileBtn.disabled = (!canTerminal && !termWindowOpen) || ddFileConnecting || isConnecting;
+      if (termWindowOpen) {
+        tileBtn.title = "回到终端窗口";
+      } else if (!isWinTarget) {
+        tileBtn.title = "远程终端当前仅支持 Windows 和 macOS 被控端";
+      } else if (!canFileBase) {
+        tileBtn.title = "IP 直连模式不支持远程终端";
+      } else if (controlDenied) {
+        tileBtn.title = "对方未允许控制，无法打开终端";
+      } else if (!idleTerminalAllowed) {
+        tileBtn.title = "对方未开启“允许未远控本机时使用终端”";
+      } else if (!heroEnabled) {
+        tileBtn.title = isProbingNow ? "正在检测在线状态" : "设备离线，无法打开终端";
+      } else {
+        tileBtn.title = "打开终端命令行界面";
+      }
+    } else if (kind === "FILE_TRANSFER") {
       tileBtn.disabled = !canFile || ddFileConnecting || isConnecting;
       if (hasControlledFilePeer) {
         tileBtn.title = "打开双向文件传输";
@@ -3328,6 +3938,46 @@ function renderDeviceDetailCard() {
   if (closeBtn) closeBtn.disabled = ddFileConnecting;
 }
 
+async function openDeviceTerminalFromCard() {
+  const p = findRemoteProfileById(detailCardProfileId);
+  if (!p || ddFileConnecting || isProfileConnecting(p.id)) return;
+  const activeSess = findActiveSessionByProfileId(p.id);
+  const isActiveHost = Boolean(activeSess);
+  const st = currentClientSnap?.hostStatuses?.[p.id];
+  if (!isTerminalWindowOpenForProfile(p.id)) {
+    if (!isTerminalSupportedTargetProfile(p, st)) {
+      showToast("远程终端当前仅支持 Windows 和 macOS 被控端", true);
+      return;
+    }
+    if (isProfileControlDenied(p, st, isActiveHost)) {
+      showToast("对方未允许你控制此设备", true);
+      return;
+    }
+    if (!isProfileIdleTerminalAllowed(p, st, isActiveHost)) {
+      showToast("对方未开启“允许未远控本机时使用终端”", true);
+      return;
+    }
+    if (!canOpenStandaloneFileTransferForProfile(p)) {
+      showToast("IP 直连模式不支持远程终端，请先切换为 P2P 或中继模式", true);
+      return;
+    }
+  }
+
+  ddFileConnecting = true;
+  renderDeviceDetailCard();
+  try {
+    await appApi().OpenRemoteTerminalWindow(p.id);
+    ddFileConnecting = false;
+    closeDeviceDetailCardModal();
+  } catch (err) {
+    ddFileConnecting = false;
+    renderDeviceDetailCard();
+    if (!isAuthCanceledError(err)) {
+      showToast(`打开终端失败：${err?.message || err}`, true);
+    }
+  }
+}
+
 async function openDeviceFileTransferFromCard() {
   const p = findRemoteProfileById(detailCardProfileId);
   if (!p || ddFileConnecting || isProfileConnecting(p.id)) return;
@@ -3360,7 +4010,9 @@ async function openDeviceFileTransferFromCard() {
   } catch (err) {
     ddFileConnecting = false;
     renderDeviceDetailCard();
-    showToast(`打开文件传输失败：${err?.message || err}`, true);
+    if (!isAuthCanceledError(err)) {
+      showToast(`打开文件传输失败：${err?.message || err}`, true);
+    }
   }
 }
 
@@ -3520,6 +4172,8 @@ function renderActiveRemoteCard(sessionsOrSession) {
       onToggleDetails: () => {
         renderActiveRemoteCard(getActiveSessions());
       },
+      isCollapsed: () => activeRemoteCollapsed,
+      onApplyCollapse: applyActiveRemoteCollapseUI,
     });
   }
   activeRemoteCardRenderer.renderActiveRemoteCard(sessionsOrSession);
@@ -3562,6 +4216,7 @@ function renderActivePortForwardCard(list) {
   if (stopAllBtn) {
     stopAllBtn.classList.toggle("hidden", items.length <= 1);
   }
+  applyActivePortForwardCollapseUI();
 
   listEl.innerHTML = "";
   items.forEach((pf) => {
@@ -4033,11 +4688,11 @@ function androidOsSvgIcon(size = 14) {
 }
 
 function controlledSvgIcon(size = 12) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M704 512a128 128 0 0 1 128 128v128a128 128 0 0 1-128 128H320a128 128 0 0 1-128-128v-128a128 128 0 0 1 128-128h384z m-336 128a48 48 0 1 0 0 96 48 48 0 0 0 0-96zM512 313.6c61.632 0 119.552 24.32 162.368 66.944a38.4 38.4 0 1 1-54.08 54.528A152.96 152.96 0 0 0 512 390.4a152.96 152.96 0 0 0-108.928 45.312 38.4 38.4 0 1 1-54.528-54.08A229.76 229.76 0 0 1 512 313.6z m0-192c113.28 0 219.52 44.8 298.24 123.264a38.4 38.4 0 1 1-54.272 54.4A344.32 344.32 0 0 0 512 198.4a344.32 344.32 0 0 0-244.8 101.632 38.4 38.4 0 1 1-54.4-54.208A421.12 421.12 0 0 1 512 121.6z"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 7 13 H 17 A 2.4 2.4 0 0 1 19.4 15.4 V 18 A 2.4 2.4 0 0 1 17 20.4 H 7 A 2.4 2.4 0 0 1 4.6 18 V 15.4 A 2.4 2.4 0 0 1 7 13 Z"/><path d="M 8.7 8.7 A 4.6 4.6 0 0 1 15.3 8.7"/><path d="M 5.9 5.9 A 8.6 8.6 0 0 1 18.1 5.9"/><path d="M 7.4 16.7 A 1.1 1.1 0 1 0 9.5 16.7 A 1.1 1.1 0 1 0 7.4 16.7 Z" fill="currentColor" stroke="none"/></svg>`;
 }
 
 function portForwardSvgIcon(size = 13) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true"><path d="M804.48 163.568V92.16H624.848v71.408H544v233.536h341.328V163.568H804.48zM592.768 212.32h80.848V140.928h82.112v71.408h80.864v136h-243.84v-136h0.016z m-163.248-4.224h0.016a30.128 30.128 0 0 0-12.48-58.976c-78.16 16.56-243.376 95.84-270.048 284.688l-3.408 24.288h-67.52c-11.36 0-16.432 14.288-7.568 21.44l101.248 81.872a12.048 12.048 0 0 0 15.04 0.08l103.472-81.888a12.048 12.048 0 0 0-7.488-21.504h-76.352l2.24-15.84c21.616-153.008 156.832-220.192 222.848-234.16z m518.4 414.08c11.36 0 16.432-14.304 7.568-21.44L854.24 518.88a12.048 12.048 0 0 0-15.04-0.064l-103.456 81.872a12.048 12.048 0 0 0 7.488 21.504h76.352l-2.24 15.872c-21.616 152.992-156.832 220.16-222.848 234.16a30.128 30.128 0 0 0 12.48 58.944c78.144-16.528 243.36-95.84 270.032-284.688l3.408-24.288h67.52z m-548.768 3.296v71.408H480v233.536H138.672V696.896h80.848v-71.408h179.632z m-130.88 120.16h-80.864v136.032h243.84v-136.016H350.4V674.24h-82.128v71.408z"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 14.8 3.8 H 19.6 A 1.2 1.2 0 0 1 20.8 5 V 8.4 A 1.2 1.2 0 0 1 19.6 9.6 H 14.8 A 1.2 1.2 0 0 1 13.6 8.4 V 5 A 1.2 1.2 0 0 1 14.8 3.8 Z"/><path d="M 15.8 3.8 V 2.8 H 18.6 V 3.8"/><path d="M 4.4 14.4 H 9.2 A 1.2 1.2 0 0 1 10.4 15.6 V 19 A 1.2 1.2 0 0 1 9.2 20.2 H 4.4 A 1.2 1.2 0 0 1 3.2 19 V 15.6 A 1.2 1.2 0 0 1 4.4 14.4 Z"/><path d="M 5.4 14.4 V 13.4 H 8.2 V 14.4"/><path d="M 10.4 4.8 C 6.8 5 4.6 7 4.6 10"/><path d="M 3 8.2 L 4.6 10.2 L 6.2 8.2"/><path d="M 13.6 19.2 C 17.2 19 19.4 17 19.4 14"/><path d="M 17.8 15.8 L 19.4 13.8 L 21 15.8"/></svg>`;
 }
 
 function renderRemoteHostList(profiles, sessionsOrSession, hostStatuses = {}, wallpapers = {}) {
@@ -4220,7 +4875,7 @@ function renderRemoteHostList(profiles, sessionsOrSession, hostStatuses = {}, wa
     const chevron = document.createElement("span");
     chevron.className = "device-row-chevron";
     chevron.setAttribute("aria-hidden", "true");
-    chevron.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>`;
+    chevron.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>`;
 
     const dropPill = document.createElement("span");
     dropPill.className = `device-drop-pill${dropCheck.ok ? "" : " is-blocked"}`;
@@ -4353,6 +5008,7 @@ const REMOTE_EDITOR_SECTION_TITLES = {
   INPUT: "键鼠触控",
   SECURITY: "安全隐私",
   NETWORK: "网络线路",
+  P2P: "P2P 设置",
   MORE: "更多设置",
 };
 
@@ -4465,6 +5121,8 @@ function openRemoteEditorModal(existingProfile = null, sectionKey = "ALL") {
     transportMode: "P2P_FIRST",
     autoSwitchRelay: true,
     aggressivePunch: true,
+    idlePrewarmMode: "light",
+    punchStrength: "aggressive",
     tunnelServer: currentClientSnap?.suggestedServer || currentSnapshot?.config?.serverAddr || "",
     relayServers: currentSnapshot?.config?.relayServers || null,
     tunnelPort: 34880,
@@ -4490,6 +5148,7 @@ function openRemoteEditorModal(existingProfile = null, sectionKey = "ALL") {
     blockHostInput: false,
     androidKeepUnlocked: false,
     androidDimScreen: false,
+    androidBottomNav: false,
   };
 
   const liveSt = currentClientSnap?.hostStatuses?.[p.id];
@@ -4529,6 +5188,18 @@ function openRemoteEditorModal(existingProfile = null, sectionKey = "ALL") {
     androidResolutionMode: normalizeAndroidResModeJS(p.androidResolutionMode),
     androidKeepUnlocked: resolvedHostOS === "android" && Boolean(p.androidKeepUnlocked),
     androidDimScreen: resolvedHostOS === "android" && Boolean(p.androidDimScreen),
+    androidBottomNav: resolvedHostOS === "android" && Boolean(p.androidBottomNav),
+    idlePrewarmMode: (() => {
+      const v = String(p.idlePrewarmMode || "").toLowerCase();
+      if (v === "off" || v === "full") return v;
+      return "lan";
+    })(),
+    punchStrength: (() => {
+      const v = String(p.punchStrength || "").toLowerCase();
+      if (v === "auto" || v === "gentle" || v === "aggressive") return v;
+      if (v === "standard") return "gentle";
+      return p.aggressivePunch === false ? "gentle" : "auto";
+    })(),
     sessionProtocol: initialIsStream ? "DIRECT_STREAM" : "RDP",
     transportMode: (initialIsStream && p.transportMode === "DIRECT_TCP") ? "P2P_FIRST" : (p.transportMode || "P2P_FIRST"),
     fullscreen: p.fullscreen !== false,
@@ -4546,7 +5217,6 @@ function openRemoteEditorModal(existingProfile = null, sectionKey = "ALL") {
   };
 
   document.getElementById("reAutoSwitchCheck").checked = p.autoSwitchRelay !== false;
-  document.getElementById("reAggressivePunchCheck").checked = p.aggressivePunch !== false;
   if (Array.isArray(currentClientSnap?.relayPool)) {
     currentRelayPool = currentClientSnap.relayPool;
   }
@@ -4581,6 +5251,8 @@ function openRemoteEditorModal(existingProfile = null, sectionKey = "ALL") {
   document.getElementById("rePrivacyScreenCheck").checked = Boolean(p.privacyScreen) && (p.useVirtualDisplay !== false);
   document.getElementById("reAutoUnlockCheck").checked = p.autoUnlockWindows !== false;
   document.getElementById("reLockOnDisconnectCheck").checked = Boolean(p.lockOnDisconnect);
+  const reqAuthChk = document.getElementById("reRequireAuthCheck");
+  if (reqAuthChk) reqAuthChk.checked = Boolean(p.requireAuthBeforeConnect);
   document.getElementById("reBlockHostInputCheck").checked = Boolean(p.blockHostInput);
 
   reControlledExpanded = true;
@@ -4612,11 +5284,13 @@ function applyRemoteEditorSectionScope(sectionKey, isStream) {
   if (!modal || !scrollBox) return;
 
   let rdpNotice = document.getElementById("reSecurityRdpNotice");
+  let p2pNotice = document.getElementById("reP2PModeNotice");
   if (sectionKey === "ALL" || !REMOTE_EDITOR_SECTION_TITLES[sectionKey]) {
     modal.querySelectorAll(".section-filtered-out").forEach((el) => {
       el.classList.remove("section-filtered-out");
     });
     if (rdpNotice) rdpNotice.classList.add("section-filtered-out");
+    if (p2pNotice) p2pNotice.classList.add("section-filtered-out");
     return;
   }
 
@@ -4634,6 +5308,7 @@ function applyRemoteEditorSectionScope(sectionKey, isStream) {
   } else if (sectionKey === "INPUT") {
     allow(document.getElementById("reInterceptKeysCheck")?.closest(".switch-row"));
   } else if (sectionKey === "SECURITY") {
+    allow(document.getElementById("reRequireAuthRow"));
     allow(document.getElementById("reStreamBehaviorSection"));
     if (!isStream) {
       if (!rdpNotice) {
@@ -4651,9 +5326,22 @@ function applyRemoteEditorSectionScope(sectionKey, isStream) {
     allow(document.getElementById("reRdpCredSection"));
     allow(document.getElementById("reTransportChips")?.closest(".field"));
     allow(document.getElementById("reAutoSwitchRow"));
-    allow(document.getElementById("reAggressivePunchRow"));
     allow(document.getElementById("reTunnelSection"));
     allow(document.getElementById("reDirectTcpSection"));
+  } else if (sectionKey === "P2P") {
+    if (editorState.transportMode !== "P2P_FIRST") {
+      if (!p2pNotice) {
+        p2pNotice = document.createElement("div");
+        p2pNotice.id = "reP2PModeNotice";
+        p2pNotice.className = "inline-banner warn";
+        scrollBox.prepend(p2pNotice);
+      }
+      const modeLabel = editorState.transportMode === "RELAY_ONLY" ? "中继模式" : "RDP 直连";
+      p2pNotice.textContent = `当前传输模式为「${modeLabel}」，以下 P2P 策略仅在「P2P 直连」模式下生效。`;
+      p2pNotice.classList.remove("hidden");
+      allow(p2pNotice);
+    }
+    allow(document.getElementById("reAggressivePunchRow"));
   } else if (sectionKey === "MORE") {
     allow(document.getElementById("reNameInput")?.closest(".field"));
     allow(document.getElementById("reAudioCheck")?.closest(".switch-row"));
@@ -4683,6 +5371,8 @@ function syncRemoteEditorUI() {
   document.getElementById("reRdpCredSection").classList.toggle("hidden", isStream);
   document.getElementById("reCredHint").classList.toggle("hidden", isStream || !(userBlank || passBlank));
   document.getElementById("reVirtualDisplayRow")?.classList.toggle("hidden", !isStream || isAndroidTarget);
+  const isNewProfile = !editingRemoteProfileId;
+  document.getElementById("reRequireAuthRow")?.classList.toggle("hidden", isNewProfile);
   document.getElementById("rePrivacyScreenRow")?.classList.toggle("hidden", isAndroidTarget);
   document.getElementById("reAutoUnlockRow")?.classList.toggle("hidden", isAndroidTarget);
   document.getElementById("reLockOnDisconnectCheck")?.closest(".switch-row")?.classList.toggle("hidden", isAndroidTarget);
@@ -4763,7 +5453,22 @@ function syncRemoteEditorUI() {
   });
   const isDirectTcp = !isStream && editorState.transportMode === "DIRECT_TCP";
   document.getElementById("reAutoSwitchRow").classList.toggle("hidden", editorState.transportMode !== "P2P_FIRST");
-  document.getElementById("reAggressivePunchRow").classList.toggle("hidden", editorState.transportMode !== "P2P_FIRST");
+  const showP2PRow = editorState.transportMode === "P2P_FIRST" || editingRemoteSection === "P2P";
+  document.getElementById("reAggressivePunchRow").classList.toggle("hidden", !showP2PRow);
+  const curPrewarm = editorState.idlePrewarmMode || "lan";
+  const curStrength = editorState.punchStrength || "auto";
+  document.querySelectorAll("#reIdlePrewarmChips .chip").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.val === curPrewarm);
+  });
+  document.querySelectorAll("#reIdlePrewarmHints .option-hint-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.val === curPrewarm);
+  });
+  document.querySelectorAll("#rePunchStrengthChips .chip").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.val === curStrength);
+  });
+  document.querySelectorAll("#rePunchStrengthHints .option-hint-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.val === curStrength);
+  });
   document.getElementById("reTunnelSection").classList.toggle("hidden", isDirectTcp);
   document.getElementById("reDirectTcpSection").classList.toggle("hidden", !isDirectTcp);
   document.getElementById("rePortLabel").textContent = "RDP 端口 (默认 3389)";
@@ -4878,6 +5583,10 @@ function wireRemoteClientEvents() {
     }
   });
 
+  document.getElementById("localTerminalHeaderBtn")?.addEventListener("click", () => {
+    void openLocalTerminalWindow("");
+  });
+
   document.getElementById("refreshRemoteStatusBtn")?.addEventListener("click", () => {
     void refreshSnapshot(true);
     void probeRemoteHosts(true);
@@ -4891,6 +5600,26 @@ function wireRemoteClientEvents() {
     const { legacyClients } = computeUnifiedClientMatches(profiles, clients);
     applyLegacyClientsCollapseUI(legacyClients.length > 0);
   });
+  document.getElementById("localControlledCardHead")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest("#kickAllLocalControllersBtn")) return;
+    toggleLocalControlledCollapsed();
+  });
+  document.getElementById("localTerminalsCardHead")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest("#installWtProfileBtn, #killAllLocalTerminalsBtn")) return;
+    toggleLocalTerminalsCollapsed();
+  });
+  document.getElementById("activeRemoteCardHead")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest("#disconnectAllRemoteBtn")) return;
+    toggleActiveRemoteCollapsed();
+  });
+  document.getElementById("activePortForwardCardHead")?.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest("#stopAllPortForwardBtn")) return;
+    toggleActivePortForwardCollapsed();
+  });
+  applyLocalControlledCollapseUI();
+  applyLocalTerminalsCollapseUI();
+  applyActiveRemoteCollapseUI();
+  applyActivePortForwardCollapseUI();
 
   // Pairing modal handlers
   document.querySelectorAll("#addDeviceTabChips .chip").forEach((c) => {
@@ -5052,6 +5781,18 @@ function wireRemoteClientEvents() {
       syncRemoteEditorUI();
     };
   });
+  document.querySelectorAll("#reIdlePrewarmChips .chip").forEach((c) => {
+    c.onclick = () => {
+      editorState.idlePrewarmMode = c.dataset.val || "lan";
+      syncRemoteEditorUI();
+    };
+  });
+  document.querySelectorAll("#rePunchStrengthChips .chip").forEach((c) => {
+    c.onclick = () => {
+      editorState.punchStrength = c.dataset.val || "auto";
+      syncRemoteEditorUI();
+    };
+  });
   document.getElementById("reTunnelToggleAdvBtn").onclick = () => {
     editorState.tunnelAdvOpen = !editorState.tunnelAdvOpen;
     syncRemoteEditorUI();
@@ -5103,6 +5844,33 @@ function wireRemoteClientEvents() {
   });
   document.getElementById("reVirtualDisplayCheck").addEventListener("change", syncRemoteEditorUI);
   document.getElementById("reAutoUnlockCheck").addEventListener("change", syncRemoteEditorUI);
+  document.getElementById("reRequireAuthCheck")?.addEventListener("change", async (ev) => {
+    const chk = ev.target;
+    const targetEnabled = Boolean(chk.checked);
+    const id = editingRemoteProfileId || "";
+    if (!id || !appApi().SetProfileRequireAuthBeforeConnect) {
+      chk.checked = !targetEnabled;
+      return;
+    }
+    chk.disabled = true;
+    try {
+      const next = await appApi().SetProfileRequireAuthBeforeConnect(id, targetEnabled);
+      if (next) {
+        currentClientSnap = next;
+        renderRemoteClientUI(next);
+        const updatedProf = findRemoteProfileById(id);
+        chk.checked = Boolean(updatedProf?.requireAuthBeforeConnect);
+      }
+      showToast(targetEnabled ? "已开启连接前验证" : "已关闭连接前验证");
+    } catch (err) {
+      chk.checked = !targetEnabled;
+      if (!isAuthCanceledError(err)) {
+        showToast(err?.message || String(err), true);
+      }
+    } finally {
+      chk.disabled = false;
+    }
+  });
 
   document.getElementById("reControlledToggle")?.addEventListener("click", () => {
     reControlledExpanded = !reControlledExpanded;
@@ -5168,6 +5936,10 @@ function wireRemoteClientEvents() {
     tileBtn.addEventListener("click", () => {
       if (ddFileConnecting) return;
       const tile = tileBtn.dataset.tile || "";
+      if (tile === "TERMINAL") {
+        void openDeviceTerminalFromCard();
+        return;
+      }
       if (tile === "FILE_TRANSFER") {
         void openDeviceFileTransferFromCard();
         return;
@@ -5213,7 +5985,9 @@ function wireRemoteClientEvents() {
       renderRemoteClientUI(next);
       showToast(enable ? "已开启独立端口映射" : "已关闭独立端口映射");
     } catch (err) {
-      showToast(`${enable ? "开启" : "关闭"}独立端口映射失败：${err?.message || err}`, true);
+      if (!isAuthCanceledError(err)) {
+        showToast(`${enable ? "开启" : "关闭"}独立端口映射失败：${err?.message || err}`, true);
+      }
     } finally {
       pfStandalonePending = false;
       if (pfModalProfileId) renderPortForwardModal(true);
@@ -5377,7 +6151,9 @@ function wireRemoteClientEvents() {
       hostOs: editorState.hostOS || "",
       transportMode: effectiveTransport,
       autoSwitchRelay: document.getElementById("reAutoSwitchCheck").checked,
-      aggressivePunch: document.getElementById("reAggressivePunchCheck").checked,
+      idlePrewarmMode: editorState.idlePrewarmMode || "lan",
+      punchStrength: editorState.punchStrength || "auto",
+      aggressivePunch: (editorState.punchStrength || "auto") !== "gentle",
       tunnelServer: tunnelSrvVal,
       relayServers: relayEntries,
       relayPoolIds: expandedReIds,
@@ -5409,6 +6185,7 @@ function wireRemoteClientEvents() {
       blockHostInput: document.getElementById("reBlockHostInputCheck").checked,
       androidKeepUnlocked: editorState.hostOS === "android" && Boolean(editorState.androidKeepUnlocked),
       androidDimScreen: editorState.hostOS === "android" && Boolean(editorState.androidDimScreen),
+      androidBottomNav: editorState.hostOS === "android" && Boolean(editorState.androidBottomNav),
     };
     try {
       const next = await appApi().SaveRemoteProfile(payload);
@@ -6477,6 +7254,36 @@ function wireUpdateEvents() {
   document.getElementById("resetUpdateMirrorBtn")?.addEventListener("click", () => {
     void applyUpdateMirror("");
   });
+
+  const meteredSel = document.getElementById("meteredModeSelect");
+  if (meteredSel) {
+    const api = appApi();
+    if (api?.GetMeteredMode) {
+      Promise.resolve(api.GetMeteredMode())
+        .then((mode) => {
+          const norm = ["auto", "on", "off"].includes(String(mode || "").toLowerCase()) ? String(mode).toLowerCase() : "auto";
+          meteredSel.value = norm;
+        })
+        .catch(() => {});
+    }
+    meteredSel.addEventListener("change", async () => {
+      const apiNow = appApi();
+      if (!apiNow?.SetMeteredMode) return;
+      try {
+        const applied = await apiNow.SetMeteredMode(meteredSel.value);
+        meteredSel.value = applied || "auto";
+        showToast(
+          applied === "on"
+            ? "已强制开启蜂窝/热点保守模式"
+            : applied === "off"
+              ? "已关闭蜂窝/热点保守模式"
+              : "已设为自动识别蜂窝/计费热点"
+        );
+      } catch (err) {
+        showToast(`设置失败：${err?.message || err}`, true);
+      }
+    });
+  }
 
   document.getElementById("uninstallAppBtn")?.addEventListener("click", () => {
     if (uninstallInFlight) return;
@@ -7585,15 +8392,15 @@ function handleRemoteFileSyncedEvent(ev) {
 
 function buildFileEntrySvg(entry) {
   if (entry.isDrive) {
-    return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="1.75" y="4" width="12.5" height="8" rx="1.75" stroke="#60a5fa" stroke-width="1.35"/><circle cx="11.3" cy="8" r="0.95" fill="#60a5fa"/></svg>`;
+    return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="1.75" y="4" width="12.5" height="8" rx="1.75" stroke="#60a5fa" stroke-width="1.3"/><circle cx="11.3" cy="8" r="0.95" fill="#60a5fa"/></svg>`;
   }
   if (entry.isDir) {
-    return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.75 3.6c0-.55.45-1 1-1h3.15c.3 0 .58.14.77.38l.83 1.02h5.75c.55 0 1 .45 1 1v6.9c0 .55-.45 1-1 1H2.75c-.55 0-1-.45-1-1V3.6z" fill="rgba(245,158,11,0.18)" stroke="#f59e0b" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+    return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.75 3.6c0-.55.45-1 1-1h3.15c.3 0 .58.14.77.38l.83 1.02h5.75c.55 0 1 .45 1 1v6.9c0 .55-.45 1-1 1H2.75c-.55 0-1-.45-1-1V3.6z" fill="rgba(245,158,11,0.18)" stroke="#f59e0b" stroke-width="1.25" stroke-linejoin="round"/></svg>`;
   }
   const lower = String(entry.name || "").toLowerCase();
   const isMedia = /\.(png|jpe?g|gif|webp|bmp|svg|mp4|mkv|mov|avi|webm)$/.test(lower);
   const strokeColor = isMedia ? "#7dd3fc" : "#a1a1aa";
-  return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 1.8h5.6L12.5 5.2v9a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z" stroke="${strokeColor}" stroke-width="1.25" stroke-linejoin="round"/><path d="M8.8 1.9v3.4h3.5" stroke="${strokeColor}" stroke-width="1.15" stroke-linejoin="round"/></svg>`;
+  return `<svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 1.8h5.6L12.5 5.2v9a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z" stroke="${strokeColor}" stroke-width="1.25" stroke-linejoin="round"/><path d="M8.8 1.9v3.4h3.5" stroke="${strokeColor}" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
 }
 
 function escapeHtmlSimple(s) {

@@ -46,6 +46,10 @@ type jniStartRequest struct {
 	AllowRelayFallback    bool                     `json:"allowRelayFallback"`
 	AutoSwitchRelay       *bool                    `json:"autoSwitchRelay,omitempty"`
 	AggressivePunch       *bool                    `json:"aggressivePunch,omitempty"`
+	PunchStrength            string `json:"punchStrength,omitempty"`
+	PunchStrengthUpdatedAtMs int64  `json:"punchStrengthUpdatedAtMs,omitempty"`
+	IdlePrewarmMode          string `json:"idlePrewarmMode,omitempty"`
+	MeteredNetwork        bool                     `json:"meteredNetwork,omitempty"`
 	IdleStandby           bool                     `json:"idleStandby,omitempty"`
 	PunchTimeoutMs        int    `json:"punchTimeoutMs"`
 	DialTimeoutMs         int    `json:"dialTimeoutMs,omitempty"`
@@ -500,6 +504,10 @@ func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeStartJson(env *C.JNIEnv, cls C.j
 		AllowRelayFallback:      req.AllowRelayFallback,
 		DisableAutoRelaySwitch:  req.AutoSwitchRelay != nil && !*req.AutoSwitchRelay,
 		AggressivePunch:         req.AggressivePunch != nil && *req.AggressivePunch && req.Mode == tunnel.ModeP2P,
+		PunchStrength:            req.PunchStrength,
+		PunchStrengthUpdatedAtMs: req.PunchStrengthUpdatedAtMs,
+		IdlePrewarmMode:          req.IdlePrewarmMode,
+		MeteredNetwork:          req.MeteredNetwork,
 		IdleStandby:             req.IdleStandby,
 		DeferForwardHubAttach:   req.IdleStandby && len(req.PortForwards) == 0,
 		PunchTimeout:            timeout,
@@ -573,6 +581,19 @@ func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetAggressivePunch(env *C.JNIEnv
 	if sess := lookupSessionByHandle(int64(jhandle)); sess != nil {
 		sess.SetAggressivePunch(jenabled != 0)
 	}
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetPunchStrength
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetPunchStrength(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jstrength C.jstring, jupdatedAtMs C.jlong) {
+	if sess := lookupSessionByHandle(int64(jhandle)); sess != nil {
+		sess.SetPunchStrengthWithTimestamp(fromJString(env, jstrength), int64(jupdatedAtMs))
+		go sess.SyncPunchStrengthToPeer()
+	}
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetRoomPunchStrength
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetRoomPunchStrength(env *C.JNIEnv, cls C.jclass, jroom C.jstring, jstrength C.jstring, jupdatedAtMs C.jlong) {
+	setSharedRoomPunchStrength(fromJString(env, jroom), fromJString(env, jstrength), int64(jupdatedAtMs))
 }
 
 //export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSetIdleStandby
@@ -924,6 +945,72 @@ func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeKickRemoteSessionJson(env *C.JNI
 		Ok:          true,
 		KickedCount: res.KickedCount,
 		Controllers: res.Controllers,
+	})
+}
+
+type jniSyncPunchStrengthRequest struct {
+	ServerHost       string                    `json:"serverHost"`
+	ServerPort       int                       `json:"serverPort"`
+	ServerAddr       string                    `json:"serverAddr,omitempty"`
+	RelayServers     []tunnel.RelayServerEntry `json:"relayServers,omitempty"`
+	Room             string                    `json:"room"`
+	Token            string                    `json:"token"`
+	ServerToken      string                    `json:"serverToken,omitempty"`
+	PeerFingerprint  string                    `json:"peerFingerprint"`
+	IdentityDir      string                    `json:"identityDir"`
+	PunchStrength    string                    `json:"punchStrength"`
+	UpdatedAtMs      int64                     `json:"updatedAtMs"`
+	TimeoutMs        int                       `json:"timeoutMs,omitempty"`
+	LanDiscoveryPort int                       `json:"lanDiscoveryPort,omitempty"`
+}
+
+type jniSyncPunchStrengthResponse struct {
+	Ok            bool   `json:"ok"`
+	PunchStrength string `json:"punchStrength,omitempty"`
+	UpdatedAtMs   int64  `json:"updatedAtMs,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSyncPunchStrengthJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeSyncPunchStrengthJson(env *C.JNIEnv, cls C.jclass, jreq C.jstring) C.jstring {
+	reqJSON := fromJString(env, jreq)
+	var req jniSyncPunchStrengthRequest
+	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
+		return toJSONCString(env, jniSyncPunchStrengthResponse{Ok: false, Error: "同步参数解析失败: " + err.Error()})
+	}
+	srvAddr := strings.TrimSpace(req.ServerAddr)
+	if srvAddr == "" && strings.TrimSpace(req.ServerHost) != "" {
+		port := req.ServerPort
+		if port <= 0 || port > 65535 {
+			port = 34880
+		}
+		srvAddr = tunnel.MergeJNIServerAddr(req.ServerHost, port)
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 2600 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	res, err := tunnel.SyncPeerPunchStrengthViaSignaling(ctx, tunnel.SyncPunchStrengthRequest{
+		ServerAddr:       srvAddr,
+		RelayServers:     req.RelayServers,
+		Room:             req.Room,
+		Token:            req.Token,
+		ServerToken:      req.ServerToken,
+		PeerFingerprint:  req.PeerFingerprint,
+		IdentityDir:      req.IdentityDir,
+		PunchStrength:    req.PunchStrength,
+		UpdatedAtMs:      req.UpdatedAtMs,
+		LanDiscoveryPort: req.LanDiscoveryPort,
+	})
+	if err != nil {
+		return toJSONCString(env, jniSyncPunchStrengthResponse{Ok: false, Error: err.Error()})
+	}
+	return toJSONCString(env, jniSyncPunchStrengthResponse{
+		Ok:            true,
+		PunchStrength: res.PunchStrength,
+		UpdatedAtMs:   res.UpdatedAtMs,
 	})
 }
 
@@ -1310,6 +1397,67 @@ func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostSetClientIdleAccessOfflineJs
 	return toJSONCString(env, executeAndroidTrustedClientAction(0, fromJString(env, jstateDir), "set_idle_access", fromJString(env, jfp), "", jallowed != 0))
 }
 
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostSetClientIdleTerminalJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostSetClientIdleTerminalJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jfp C.jstring, jallowed C.jboolean) C.jstring {
+	return toJSONCString(env, executeAndroidTrustedClientAction(int64(jhandle), "", "set_idle_terminal", fromJString(env, jfp), "", jallowed != 0))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostSetClientIdleTerminalOfflineJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostSetClientIdleTerminalOfflineJson(env *C.JNIEnv, cls C.jclass, jstateDir C.jstring, jfp C.jstring, jallowed C.jboolean) C.jstring {
+	return toJSONCString(env, executeAndroidTrustedClientAction(0, fromJString(env, jstateDir), "set_idle_terminal", fromJString(env, jfp), "", jallowed != 0))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalListJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalListJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong) C.jstring {
+	return toJSONCString(env, jniTerminalList(int64(jhandle)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalKillJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalKillJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jsessionId C.jstring) C.jstring {
+	return toJSONCString(env, jniTerminalKill(int64(jhandle), fromJString(env, jsessionId)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalRenameJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalRenameJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jsessionId C.jstring, jtitle C.jstring) C.jstring {
+	return toJSONCString(env, jniTerminalRename(int64(jhandle), fromJString(env, jsessionId), fromJString(env, jtitle)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalReorderJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalReorderJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jsessionIdsJson C.jstring) C.jstring {
+	return toJSONCString(env, jniTerminalReorder(int64(jhandle), fromJString(env, jsessionIdsJson)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalOpenJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalOpenJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jreq C.jstring) C.jstring {
+	return toJSONCString(env, jniTerminalOpen(int64(jhandle), fromJString(env, jreq)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalWriteBase64
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalWriteBase64(env *C.JNIEnv, cls C.jclass, jtermHandle C.jlong, jdataB64 C.jstring) C.jboolean {
+	if jniTerminalWriteBase64(int64(jtermHandle), fromJString(env, jdataB64)) {
+		return 1
+	}
+	return 0
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalResize
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalResize(env *C.JNIEnv, cls C.jclass, jtermHandle C.jlong, jcols C.jint, jrows C.jint) C.jboolean {
+	if jniTerminalResize(int64(jtermHandle), int(jcols), int(jrows)) {
+		return 1
+	}
+	return 0
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalPollEventJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalPollEventJson(env *C.JNIEnv, cls C.jclass, jtermHandle C.jlong, jtimeoutMs C.jint) C.jstring {
+	return toJSONCString(env, jniTerminalPollEvent(int64(jtermHandle), int(jtimeoutMs)))
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalClose
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeTerminalClose(env *C.JNIEnv, cls C.jclass, jtermHandle C.jlong, jkill C.jboolean) {
+	jniTerminalClose(int64(jtermHandle), jkill != 0)
+}
+
 //export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostUnpinClientOfflineJson
 func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostUnpinClientOfflineJson(env *C.JNIEnv, cls C.jclass, jstateDir C.jstring, jfp C.jstring) C.jstring {
 	return toJSONCString(env, executeAndroidTrustedClientAction(0, fromJString(env, jstateDir), "unpin", fromJString(env, jfp), "", false))
@@ -1384,6 +1532,11 @@ func executeAndroidTrustedClientAction(handle int64, stateDir, action, fp, name 
 					return jniHostClientActionResponse{Ok: false, Error: "请先开启“允许该设备控制本机”"}
 				}
 				changed = entry.svc.SetClientIdleAccessAllowed(fp, allowed)
+			case "set_idle_terminal":
+				if allowed && !entry.svc.TrustedClientsHasControl(fp) {
+					return jniHostClientActionResponse{Ok: false, Error: "请先开启“允许该设备控制本机”"}
+				}
+				changed = entry.svc.SetClientIdleTerminalAllowed(fp, allowed)
 			case "list":
 				changed = false
 			}
@@ -1419,6 +1572,11 @@ func executeAndroidTrustedClientAction(handle int64, stateDir, action, fp, name 
 			return jniHostClientActionResponse{Ok: false, Error: "请先开启“允许该设备控制本机”"}
 		}
 		changed = store.SetIdleAccessAllowed(fp, allowed)
+	case "set_idle_terminal":
+		if allowed && !store.IsControlAllowed(fp) {
+			return jniHostClientActionResponse{Ok: false, Error: "请先开启“允许该设备控制本机”"}
+		}
+		changed = store.SetIdleTerminalAllowed(fp, allowed)
 	case "list":
 		changed = false
 	default:
@@ -1603,6 +1761,26 @@ func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostUpdateScreenSize(env *C.JNIE
 	if entry, ok := loadHostHandle(jhandle); ok {
 		entry.svc.UpdateScreenSize(int(jw), int(jh))
 	}
+}
+
+//export Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostUpdateRelayServersJson
+func Java_com_ldq_rdp_tunnel_NativeTunnel_nativeHostUpdateRelayServersJson(env *C.JNIEnv, cls C.jclass, jhandle C.jlong, jrelaysJson C.jstring) C.jstring {
+	entry, ok := loadHostHandle(jhandle)
+	if !ok {
+		return toJSONCString(env, map[string]any{"ok": false, "error": "host stopped"})
+	}
+	raw := strings.TrimSpace(fromJString(env, jrelaysJson))
+	var relays []tunnel.RelayServerEntry
+	if err := json.Unmarshal([]byte(raw), &relays); err != nil {
+		return toJSONCString(env, map[string]any{"ok": false, "error": "invalid relayServers json: " + err.Error()})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	changed, err := entry.svc.UpdateRelayServers(ctx, relays)
+	if err != nil {
+		return toJSONCString(env, map[string]any{"ok": false, "error": err.Error()})
+	}
+	return toJSONCString(env, map[string]any{"ok": true, "changed": changed})
 }
 
 //export Java_com_ldq_rdp_tunnel_NativeTunnel_nativePollHostStreamRequestJson

@@ -66,6 +66,8 @@ class ProfileRepository(
 
   init {
     AndroidVpnNetworkHelper.setOverlayDiscoveryEnabled(isOverlayDiscoveryEnabled())
+    com.ldq.rdp.tunnel.AndroidNetworkPolicy.init(appContext)
+    com.ldq.rdp.tunnel.AndroidNetworkPolicy.setMeteredMode(getMeteredMode())
   }
 
   fun isOverlayDiscoveryEnabled(): Boolean =
@@ -74,6 +76,17 @@ class ProfileRepository(
   fun setOverlayDiscoveryEnabled(enabled: Boolean) {
     uiPrefs.edit().putBoolean(KEY_OVERLAY_DISCOVERY_ENABLED, enabled).apply()
     AndroidVpnNetworkHelper.setOverlayDiscoveryEnabled(enabled)
+  }
+
+  fun getMeteredMode(): String =
+    com.ldq.rdp.tunnel.AndroidNetworkPolicy.normalizeMode(
+      uiPrefs.getString(KEY_METERED_MODE, com.ldq.rdp.tunnel.AndroidNetworkPolicy.MODE_AUTO),
+    )
+
+  fun setMeteredMode(mode: String) {
+    val norm = com.ldq.rdp.tunnel.AndroidNetworkPolicy.normalizeMode(mode)
+    uiPrefs.edit().putString(KEY_METERED_MODE, norm).apply()
+    com.ldq.rdp.tunnel.AndroidNetworkPolicy.setMeteredMode(norm)
   }
 
   private fun decodeRelayServers(
@@ -318,6 +331,11 @@ class ProfileRepository(
             rawPassword = rawPassword,
             sessionProtocol = sessionProtocol,
           )
+          val terminalPassword = if (obj.has("terminalPassword")) {
+            decodeStoredSecret(obj.optString("terminalPassword", "")) { needsSave = true }
+          } else {
+            ""
+          }
           val tunnelToken = decodeStoredSecret(obj.optString("tunnelToken", "")) { needsSave = true }
           val tunnelServerToken = decodeStoredSecret(obj.optString("tunnelServerToken", "")) { needsSave = true }
           val relayServers = decodeRelayServers(obj.optJSONArray("relayServers")) { needsSave = true }
@@ -337,6 +355,9 @@ class ProfileRepository(
               password = rawPassword,
               unlockPassword = unlockPassword,
               domain = obj.optString("domain"),
+              terminalUsername = obj.optString("terminalUsername", ""),
+              terminalPassword = terminalPassword,
+              terminalDomain = obj.optString("terminalDomain", ""),
               hostOs = hostOs,
               hostScreenWidth = hostScreenW,
               hostScreenHeight = hostScreenH,
@@ -356,7 +377,18 @@ class ProfileRepository(
               targetBitrateMbps = obj.optInt("targetBitrateMbps", 0).coerceIn(0, ConnectionProfile.MAX_STREAM_BITRATE_MBPS),
               transportMode = effectiveTransport,
               autoSwitchRelay = obj.optBoolean("autoSwitchRelay", true),
-              aggressivePunch = obj.optBoolean("aggressivePunch", true),
+              aggressivePunch = obj.optBoolean("aggressivePunch", true).let { legacyAgg ->
+                com.ldq.rdp.model.PunchStrength.fromWire(
+                  obj.optString("punchStrength", ""),
+                  legacyAgg,
+                ) != com.ldq.rdp.model.PunchStrength.GENTLE
+              },
+              idlePrewarmMode = com.ldq.rdp.model.IdlePrewarmMode.fromWire(obj.optString("idlePrewarmMode", "")),
+              punchStrength = com.ldq.rdp.model.PunchStrength.fromWire(
+                obj.optString("punchStrength", ""),
+                obj.optBoolean("aggressivePunch", true),
+              ),
+              punchStrengthUpdatedAtMs = obj.optLong("punchStrengthUpdatedAtMs", 0L).coerceAtLeast(0L),
               tunnelServer = resolvedTunnelServer,
               tunnelPort = tunnelPort,
               tunnelRoom = obj.optString("tunnelRoom", "win-pc").ifBlank { "win-pc" },
@@ -389,6 +421,7 @@ class ProfileRepository(
               privacyScreen = obj.optBoolean("privacyScreen", !isStreamOnly),
               autoUnlockWindows = obj.optBoolean("autoUnlockWindows", false),
               lockOnDisconnect = obj.optBoolean("lockOnDisconnect", false),
+              requireAuthBeforeConnect = obj.optBoolean("requireAuthBeforeConnect", false),
               androidKeepUnlocked = hostOs == "android" && obj.optBoolean("androidKeepUnlocked", false),
               androidDimScreen = hostOs == "android" && obj.optBoolean("androidDimScreen", false),
               touchInputMode = touchInputMode,
@@ -468,6 +501,15 @@ class ProfileRepository(
           put("password", secretCipher.encrypt(profile.password))
           put("unlockPassword", secretCipher.encrypt(profile.unlockPassword))
           put("domain", profile.domain)
+          if (profile.terminalUsername.isNotBlank()) {
+            put("terminalUsername", profile.terminalUsername)
+          }
+          if (profile.terminalPassword.isNotEmpty()) {
+            put("terminalPassword", secretCipher.encrypt(profile.terminalPassword))
+          }
+          if (profile.terminalDomain.isNotBlank()) {
+            put("terminalDomain", profile.terminalDomain)
+          }
           put("hostOs", profile.hostOs)
           if (profile.hostScreenWidth > 0 && profile.hostScreenHeight > 0) {
             put("hostScreenWidth", profile.hostScreenWidth)
@@ -492,7 +534,12 @@ class ProfileRepository(
           put("targetBitrateMbps", profile.targetBitrateMbps)
           put("transportMode", profile.transportMode.name)
           put("autoSwitchRelay", profile.autoSwitchRelay)
-          put("aggressivePunch", profile.aggressivePunch)
+          put("aggressivePunch", profile.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE)
+          put("idlePrewarmMode", profile.idlePrewarmMode.wireValue)
+          put("punchStrength", profile.punchStrength.wireValue)
+          if (profile.punchStrengthUpdatedAtMs > 0L) {
+            put("punchStrengthUpdatedAtMs", profile.punchStrengthUpdatedAtMs)
+          }
           put("tunnelServer", profile.tunnelServer)
           put("tunnelPort", profile.tunnelPort)
           put("tunnelRoom", profile.tunnelRoom)
@@ -525,6 +572,7 @@ class ProfileRepository(
           put("privacyScreen", profile.privacyScreen)
           put("autoUnlockWindows", profile.autoUnlockWindows)
           put("lockOnDisconnect", profile.lockOnDisconnect)
+          put("requireAuthBeforeConnect", profile.requireAuthBeforeConnect)
           put("androidKeepUnlocked", profile.isAndroidHost && profile.androidKeepUnlocked)
           put("androidDimScreen", profile.isAndroidHost && profile.androidDimScreen)
           put("touchInputMode", profile.touchInputMode.name)
@@ -581,6 +629,79 @@ class ProfileRepository(
       current + profile
     }
     saveProfiles(updated)
+  }
+
+  /** Applies a peer-synced punch capability update using LWW timestamps without re-bumping. */
+  fun applySyncedPunchStrength(
+    profileId: String,
+    strengthWire: String,
+    updatedAtMs: Long,
+  ): ConnectionProfile? = synchronized(profileIoLock) {
+    val cleanId = profileId.trim()
+    val normWire = strengthWire.trim().lowercase()
+    val nextStrength = when (normWire) {
+      "auto" -> com.ldq.rdp.model.PunchStrength.AUTO
+      "gentle", "standard" -> com.ldq.rdp.model.PunchStrength.GENTLE
+      "aggressive" -> com.ldq.rdp.model.PunchStrength.AGGRESSIVE
+      else -> return@synchronized null
+    }
+    if (cleanId.isEmpty() || updatedAtMs <= 0L) return@synchronized null
+    val current = loadProfiles()
+    var adopted: ConnectionProfile? = null
+    val updated = current.map { prof ->
+      if (prof.id == cleanId && updatedAtMs > prof.punchStrengthUpdatedAtMs) {
+        prof.copy(
+          punchStrength = nextStrength,
+          aggressivePunch = nextStrength != com.ldq.rdp.model.PunchStrength.GENTLE,
+          punchStrengthUpdatedAtMs = updatedAtMs,
+        ).also { adopted = it }
+      } else {
+        prof
+      }
+    }
+    if (adopted != null) {
+      saveProfiles(updated)
+    }
+    adopted
+  }
+
+  /** Matches a peer by client fingerprint or peer host certificate fingerprint and applies LWW punchStrength. */
+  fun applySyncedPunchStrengthByPeer(
+    peerClientFp: String,
+    peerHostFp: String,
+    strengthWire: String,
+    updatedAtMs: Long,
+  ): ConnectionProfile? = synchronized(profileIoLock) {
+    val normCli = peerClientFp.trim().uppercase()
+    val normHost = peerHostFp.trim().uppercase()
+    val normWire = strengthWire.trim().lowercase()
+    val nextStrength = when (normWire) {
+      "auto" -> com.ldq.rdp.model.PunchStrength.AUTO
+      "gentle", "standard" -> com.ldq.rdp.model.PunchStrength.GENTLE
+      "aggressive" -> com.ldq.rdp.model.PunchStrength.AGGRESSIVE
+      else -> return@synchronized null
+    }
+    if ((normCli.length != 64 && normHost.length != 64) || updatedAtMs <= 0L) return@synchronized null
+    val current = loadProfiles()
+    var adopted: ConnectionProfile? = null
+    val updated = current.map { prof ->
+      val pCli = prof.peerClientFingerprint.trim().uppercase()
+      val pHost = prof.peerCertFingerprint.trim().uppercase()
+      val matched = (normCli.length == 64 && pCli == normCli) || (normHost.length == 64 && pHost == normHost)
+      if (matched && updatedAtMs > prof.punchStrengthUpdatedAtMs) {
+        prof.copy(
+          punchStrength = nextStrength,
+          aggressivePunch = nextStrength != com.ldq.rdp.model.PunchStrength.GENTLE,
+          punchStrengthUpdatedAtMs = updatedAtMs,
+        ).also { adopted = it }
+      } else {
+        prof
+      }
+    }
+    if (adopted != null) {
+      saveProfiles(updated)
+    }
+    adopted
   }
 
   private fun decodeStringArray(rawArray: JSONArray?): List<String> {
@@ -803,6 +924,10 @@ class ProfileRepository(
 
   fun needsFreeP2PPresetBackfill(): Boolean = synchronized(profileIoLock) {
     com.ldq.rdp.update.needsFreeP2PPresetBackfill(loadRelayPoolStateLocked())
+  }
+
+  fun hasFreeP2PRelayNodes(): Boolean = synchronized(profileIoLock) {
+    com.ldq.rdp.update.hasFreeP2PRelayNodes(loadRelayPoolStateLocked())
   }
 
   suspend fun syncFreeP2PNodes(
@@ -1174,6 +1299,7 @@ class ProfileRepository(
     private const val KEY_MUTE_WHEN_UNFOCUSED = "muteWhenUnfocused"
     private const val DEFAULT_MUTE_WHEN_UNFOCUSED = true
     private const val KEY_OVERLAY_DISCOVERY_ENABLED = "overlay_discovery_enabled"
+    private const val KEY_METERED_MODE = "metered_mode"
 
     internal fun filterProfilesForPeerUnpair(
       existing: List<ConnectionProfile>,
@@ -1295,6 +1421,7 @@ class ProfileRepository(
         append("\"hostOs\":").append(TunnelClientManager.quoteJson(st.hostOs)).append(',')
         append("\"controlDenied\":").append(st.controlDenied).append(',')
         append("\"idleAccessDenied\":").append(st.controlDenied || st.idleAccessDenied).append(',')
+        append("\"idleTerminalAllowed\":").append(!st.controlDenied && st.idleTerminalAllowed).append(',')
         append("\"error\":").append(TunnelClientManager.quoteJson(st.error))
         append('}')
       }
@@ -1341,6 +1468,8 @@ class ProfileRepository(
                 controlDenied = (obj["controlDenied"]?.toString()?.toBooleanStrictOrNull() ?: false),
                 idleAccessDenied = (obj["controlDenied"]?.toString()?.toBooleanStrictOrNull() ?: false) ||
                   (obj["idleAccessDenied"]?.toString()?.toBooleanStrictOrNull() ?: false),
+                idleTerminalAllowed = !(obj["controlDenied"]?.toString()?.toBooleanStrictOrNull() ?: false) &&
+                  (obj["idleTerminalAllowed"]?.toString()?.toBooleanStrictOrNull() ?: false),
                 hostOs = normalizeHostOs(obj["hostOs"]?.toString()),
                 error = obj["error"]?.toString().orEmpty(),
               ),

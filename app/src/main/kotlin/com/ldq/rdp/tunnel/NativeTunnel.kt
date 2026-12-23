@@ -38,6 +38,10 @@ object NativeTunnel {
 
   @JvmStatic external fun nativeSetAggressivePunch(handle: Long, enabled: Boolean)
 
+  @JvmStatic external fun nativeSetPunchStrength(handle: Long, strength: String, updatedAtMs: Long)
+
+  @JvmStatic external fun nativeSetRoomPunchStrength(room: String, strength: String, updatedAtMs: Long)
+
   @JvmStatic external fun nativeSetIdleStandby(handle: Long, idle: Boolean)
 
   @JvmStatic external fun nativeCloseControlStreams(handle: Long)
@@ -82,6 +86,8 @@ object NativeTunnel {
 
   @JvmStatic external fun nativeUnpairRemotePeerJson(requestJson: String): String
 
+  @JvmStatic external fun nativeSyncPunchStrengthJson(requestJson: String): String
+
   @JvmStatic external fun nativeStartHostJson(configJson: String): String
 
   @JvmStatic external fun nativeStopHost(handle: Long)
@@ -106,6 +112,27 @@ object NativeTunnel {
 
   @JvmStatic external fun nativeHostSetClientIdleAccessOfflineJson(stateDir: String, fp: String, allowed: Boolean): String
 
+  @JvmStatic external fun nativeHostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String
+
+  @JvmStatic external fun nativeHostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String
+
+  @JvmStatic external fun nativeTerminalListJson(handle: Long): String
+
+  @JvmStatic external fun nativeTerminalKillJson(handle: Long, sessionId: String): String
+
+  @JvmStatic external fun nativeTerminalRenameJson(handle: Long, sessionId: String, title: String): String
+  @JvmStatic external fun nativeTerminalReorderJson(handle: Long, sessionIdsJson: String): String
+
+  @JvmStatic external fun nativeTerminalOpenJson(handle: Long, requestJson: String): String
+
+  @JvmStatic external fun nativeTerminalWriteBase64(termHandle: Long, dataBase64: String): Boolean
+
+  @JvmStatic external fun nativeTerminalResize(termHandle: Long, cols: Int, rows: Int): Boolean
+
+  @JvmStatic external fun nativeTerminalPollEventJson(termHandle: Long, timeoutMs: Int): String
+
+  @JvmStatic external fun nativeTerminalClose(termHandle: Long, kill: Boolean)
+
   @JvmStatic external fun nativeHostUnpinClientOfflineJson(stateDir: String, fp: String): String
 
   @JvmStatic external fun nativeHostUnpinClientPassiveOfflineJson(stateDir: String, fp: String): String
@@ -121,6 +148,8 @@ object NativeTunnel {
   @JvmStatic external fun nativeHostInvalidateWallpaper(handle: Long)
 
   @JvmStatic external fun nativeHostUpdateScreenSize(handle: Long, width: Int, height: Int)
+
+  @JvmStatic external fun nativeHostUpdateRelayServersJson(handle: Long, relayServersJson: String): String
 
   @JvmStatic external fun nativePollHostStreamRequestJson(handle: Long, timeoutMs: Int): String
 

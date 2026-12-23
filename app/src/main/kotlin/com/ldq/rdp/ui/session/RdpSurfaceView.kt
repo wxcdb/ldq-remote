@@ -502,6 +502,14 @@ class RdpSurfaceView(
     }
   }
 
+  fun releasePointerCaptureForTransition(reason: String = "transition") {
+    clearPendingRecaptureState()
+    if (hasPointerCapture()) {
+      Log.i("LdqPointer", "releasePointerCaptureForTransition($reason)")
+      releasePointerCapture()
+    }
+  }
+
   fun isUserReleasedCapture(): Boolean = userReleasedPointerCapture
 
   fun updateTouchConfig(
@@ -883,7 +891,13 @@ class RdpSurfaceView(
     engine.detachSurface(holder.surface)
   }
 
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    post { requestPointerCaptureIfEligible("attached") }
+  }
+
   override fun onDetachedFromWindow() {
+    releasePointerCaptureForTransition("detached")
     resetAllGestureSessions(cancelNativeContacts = true)
     super.onDetachedFromWindow()
   }
@@ -891,9 +905,7 @@ class RdpSurfaceView(
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
     if (!hasWindowFocus) {
-      suppressReleasedMouseAction = false
-      pendingMouseRecapture = false
-      pendingTouchRecapture = false
+      releasePointerCaptureForTransition("window_focus_lost")
       resetAllGestureSessions(cancelNativeContacts = true)
     }
   }

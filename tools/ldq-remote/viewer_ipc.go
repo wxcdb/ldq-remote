@@ -42,6 +42,8 @@ type viewerInitPayload struct {
 	TransportMode       string `json:"transportMode"`
 	AutoSwitchRelay     bool   `json:"autoSwitchRelay"`
 	AggressivePunch     bool   `json:"aggressivePunch"`
+	IdlePrewarmMode     string `json:"idlePrewarmMode,omitempty"`
+	PunchStrength       string `json:"punchStrength,omitempty"`
 	TunnelServer        string `json:"tunnelServer"`
 	TunnelPort          int    `json:"tunnelPort"`
 	TunnelRoom          string `json:"tunnelRoom"`
@@ -64,11 +66,13 @@ type viewerInitPayload struct {
 	HostVideoEncoders   *tunnel.VideoEncoderCapabilities `json:"hostVideoEncoders,omitempty"`
 	UseVirtualDisplay   bool                             `json:"useVirtualDisplay"`
 	PrivacyScreen       bool                     `json:"privacyScreen"`
-	AutoUnlockWindows   bool                     `json:"autoUnlockWindows"`
-	LockOnDisconnect    bool                     `json:"lockOnDisconnect"`
-	BlockHostInput      bool                     `json:"blockHostInput"`
+	AutoUnlockWindows        bool                     `json:"autoUnlockWindows"`
+	LockOnDisconnect         bool                     `json:"lockOnDisconnect"`
+	RequireAuthBeforeConnect bool                     `json:"requireAuthBeforeConnect"`
+	BlockHostInput           bool                     `json:"blockHostInput"`
 	AndroidKeepUnlocked bool                             `json:"androidKeepUnlocked"`
 	AndroidDimScreen    bool                             `json:"androidDimScreen"`
+	AndroidBottomNav    bool                             `json:"androidBottomNav"`
 	SelectedDisplayID   string                           `json:"selectedDisplayId,omitempty"`
 	DisplayOverrides    map[string]DisplayOverrideConfig `json:"displayOverrides,omitempty"`
 	ThemeMode           string                           `json:"themeMode,omitempty"`
@@ -96,6 +100,8 @@ type viewerStatsPayload struct {
 	TransportMode             string                         `json:"transportMode,omitempty"`
 	AutoSwitchRelay           *bool                          `json:"autoSwitchRelay,omitempty"`
 	AggressivePunch           *bool                          `json:"aggressivePunch,omitempty"`
+	IdlePrewarmMode           string                         `json:"idlePrewarmMode,omitempty"`
+	PunchStrength             string                         `json:"punchStrength,omitempty"`
 	TunnelServer              string                         `json:"tunnelServer,omitempty"`
 	TunnelPort                int                            `json:"tunnelPort,omitempty"`
 	TunnelRoom                string                         `json:"tunnelRoom,omitempty"`
@@ -138,6 +144,8 @@ type viewerInboundCmd struct {
 	TransportMode       *string                  `json:"transportMode,omitempty"`
 	AutoSwitchRelay     *bool                    `json:"autoSwitchRelay,omitempty"`
 	AggressivePunch     *bool                    `json:"aggressivePunch,omitempty"`
+	IdlePrewarmMode     *string                  `json:"idlePrewarmMode,omitempty"`
+	PunchStrength       *string                  `json:"punchStrength,omitempty"`
 	TunnelServer        *string                  `json:"tunnelServer,omitempty"`
 	TunnelRoom          *string                  `json:"tunnelRoom,omitempty"`
 	RelayPoolIDs        *[]string                `json:"relayPoolIds,omitempty"`
@@ -163,11 +171,13 @@ type viewerInboundCmd struct {
 	UseVirtualDisplay   *bool                    `json:"useVirtualDisplay,omitempty"`
 	PrivacyScreen       *bool                    `json:"privacyScreen,omitempty"`
 	RedirectAudio       *bool                    `json:"redirectAudio,omitempty"`
-	MuteWhenUnfocused   *bool                    `json:"muteWhenUnfocused,omitempty"`
-	LockOnDisconnect    *bool                    `json:"lockOnDisconnect,omitempty"`
-	BlockHostInput      *bool                    `json:"blockHostInput,omitempty"`
+	MuteWhenUnfocused        *bool                    `json:"muteWhenUnfocused,omitempty"`
+	LockOnDisconnect         *bool                    `json:"lockOnDisconnect,omitempty"`
+	RequireAuthBeforeConnect *bool                    `json:"requireAuthBeforeConnect,omitempty"`
+	BlockHostInput           *bool                    `json:"blockHostInput,omitempty"`
 	AndroidKeepUnlocked *bool                             `json:"androidKeepUnlocked,omitempty"`
 	AndroidDimScreen    *bool                             `json:"androidDimScreen,omitempty"`
+	AndroidBottomNav    *bool                             `json:"androidBottomNav,omitempty"`
 	SelectedDisplayID   *string                           `json:"selectedDisplayId,omitempty"`
 	DisplayOverrides    *map[string]DisplayOverrideConfig `json:"displayOverrides,omitempty"`
 	PortForwards        []tunnel.PortForwardRule          `json:"portForwards,omitempty"`
@@ -323,6 +333,22 @@ func (b *viewerSessionBridge) handleCommand(cmd viewerInboundCmd) {
 		}()
 	case "save_display":
 		b.app.applyViewerDisplayUpdateForSession(active, cmd)
+	case "set_require_auth":
+		if active != nil && cmd.RequireAuthBeforeConnect != nil {
+			targetEnabled := *cmd.RequireAuthBeforeConnect
+			profileID := active.profile.ID
+			go func() {
+				if _, err := b.app.setProfileRequireAuthBeforeConnect(profileID, targetEnabled, true); err != nil {
+					b.app.clientMu.Lock()
+					curProf := active.profile
+					b.app.clientMu.Unlock()
+					b.SendStreamConfig(curProf)
+					if !isConnectAuthCanceled(err) {
+						b.SendFileTransferNotice(err.Error())
+					}
+				}
+			}()
+		}
 	case "disconnect":
 		go func() {
 			_, _ = b.app.disconnectSession(active)
@@ -462,6 +488,8 @@ func (b *viewerSessionBridge) SendStats(view RemoteClientSessionView) {
 		TransportMode:             view.TransportMode,
 		AutoSwitchRelay:           &autoSw,
 		AggressivePunch:           &aggPunch,
+		IdlePrewarmMode:           tunnel.NormalizeIdlePrewarmMode(view.IdlePrewarmMode),
+		PunchStrength:             tunnel.NormalizePunchStrength(view.PunchStrength, view.AggressivePunch),
 		TunnelServer:              view.TunnelServer,
 		TunnelPort:                view.TunnelPort,
 		TunnelRoom:                view.TunnelRoom,
@@ -581,11 +609,13 @@ func (b *viewerSessionBridge) SendStreamConfig(profile RemoteHostProfile) {
 		"privacyScreen":     profile.PrivacyScreen,
 		"redirectAudio":         profile.RedirectAudio,
 		"muteWhenUnfocused":     profile.MuteWhenUnfocused,
-		"redirectClipboard":     profile.RedirectClipboard,
-		"lockOnDisconnect":    profile.LockOnDisconnect,
-		"blockHostInput":      profile.BlockHostInput,
+		"redirectClipboard":        profile.RedirectClipboard,
+		"lockOnDisconnect":         profile.LockOnDisconnect,
+		"requireAuthBeforeConnect": profile.RequireAuthBeforeConnect,
+		"blockHostInput":           profile.BlockHostInput,
 		"androidKeepUnlocked": profile.HostOS == "android" && profile.AndroidKeepUnlocked,
 		"androidDimScreen":    profile.HostOS == "android" && profile.AndroidDimScreen,
+		"androidBottomNav":    profile.HostOS == "android" && profile.AndroidBottomNav,
 		"selectedDisplayId":   profile.SelectedDisplayID,
 		"displayOverrides":    cloneDisplayOverrides(profile.DisplayOverrides),
 	})
@@ -661,6 +691,8 @@ func buildViewerInitPayloadWithPrefsAndPool(profile RemoteHostProfile, targetHos
 		TransportMode:       profile.TransportMode,
 		AutoSwitchRelay:     profile.AutoSwitchRelay,
 		AggressivePunch:     profile.AggressivePunch,
+		IdlePrewarmMode:     tunnel.NormalizeIdlePrewarmMode(profile.IdlePrewarmMode),
+		PunchStrength:       tunnel.NormalizePunchStrength(profile.PunchStrength, profile.AggressivePunch),
 		TunnelServer:        profile.TunnelServer,
 		TunnelPort:          profile.TunnelPort,
 		TunnelRoom:          profile.TunnelRoom,
@@ -683,11 +715,13 @@ func buildViewerInitPayloadWithPrefsAndPool(profile RemoteHostProfile, targetHos
 		HostVideoEncoders:   cloneVideoEncoderCapsPtr(profile.HostVideoEncoders),
 		UseVirtualDisplay:   profile.UseVirtualDisplay,
 		PrivacyScreen:       profile.PrivacyScreen,
-		AutoUnlockWindows:   profile.AutoUnlockWindows,
-		LockOnDisconnect:    profile.LockOnDisconnect,
-		BlockHostInput:      profile.BlockHostInput,
+		AutoUnlockWindows:        profile.AutoUnlockWindows,
+		LockOnDisconnect:         profile.LockOnDisconnect,
+		RequireAuthBeforeConnect: profile.RequireAuthBeforeConnect,
+		BlockHostInput:           profile.BlockHostInput,
 		AndroidKeepUnlocked: profile.HostOS == "android" && profile.AndroidKeepUnlocked,
 		AndroidDimScreen:    profile.HostOS == "android" && profile.AndroidDimScreen,
+		AndroidBottomNav:    profile.HostOS == "android" && profile.AndroidBottomNav,
 		SelectedDisplayID:   profile.SelectedDisplayID,
 		DisplayOverrides:    cloneDisplayOverrides(profile.DisplayOverrides),
 		ThemeMode:           normalizeUIThemeMode(themeMode),
@@ -743,6 +777,9 @@ func launchBuiltInViewerProcess(app *App, viewerExe string, profile RemoteHostPr
 		_ = stdinPipe.Close()
 		bridge.Close()
 		return rdpLaunchResult{}, err
+	}
+	if cmd.Process != nil {
+		allowProcessForeground(cmd.Process.Pid)
 	}
 
 	// Pass credentials strictly via stdin pipe rather than CLI flags or temp files.

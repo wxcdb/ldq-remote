@@ -637,6 +637,12 @@ func InstallService(opts ServiceInstallOptions) (ServiceStatusInfo, error) {
 			log.Printf("[service] ⚠️ 同步系统串流端二进制失败: %v", cErr)
 		}
 	}
+	if srcTermHostExe := locateTermHostExecutable(); srcTermHostExe != "" {
+		sysTermHostExe := filepath.Join(sysBinDir, "ldq-term-host")
+		if cErr := copyFileAtomicMode(srcTermHostExe, sysTermHostExe, 0o755); cErr != nil {
+			log.Printf("[service] ⚠️ 同步系统终端守护二进制失败: %v", cErr)
+		}
+	}
 
 	selfExe, _ := os.Executable()
 	appDir := resolveDarwinInstallAppDir(opts.DarwinAppExeDir, selfExe, discoveredAppDir)
@@ -913,8 +919,9 @@ func QueryServiceStatus() (ServiceStatusInfo, error) {
 }
 
 type darwinSvcHandler struct {
-	mu          sync.RWMutex
-	cfg         ServiceConfig
+	configWriteMu sync.Mutex
+	mu            sync.RWMutex
+	cfg           ServiceConfig
 	configPath  string
 	hostRunning bool
 	activeHost  *HostService
@@ -926,6 +933,71 @@ func (h *darwinSvcHandler) currentConfig() (ServiceConfig, string) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.cfg, h.configPath
+}
+
+func (h *darwinSvcHandler) applyConfigRuntimeDelta(norm, curCfg ServiceConfig) {
+	if !ServiceRuntimeConfigEqual(norm, curCfg) {
+		if host := h.getActiveHost(); host != nil && ServiceConfigOnlyRelaysChanged(norm, curCfg) {
+			effRelays := ResolveEffectiveRelayEntries(norm.RelayServers, norm.ServerAddr, norm.ServerToken, norm.Token, 34880)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := host.UpdateRelayServers(ctx, effRelays)
+			cancel()
+			if err != nil {
+				log.Printf("[service] ⚠️ 节点列表无缝热更新失败，回退重建宿主: %v", err)
+				h.triggerReload()
+			} else if norm.LocalClientFingerprint != "" {
+				host.SetHostClientFingerprint(norm.LocalClientFingerprint)
+			}
+			return
+		}
+		h.triggerReload()
+		return
+	}
+	if host := h.getActiveHost(); host != nil && norm.LocalClientFingerprint != "" {
+		host.SetHostClientFingerprint(norm.LocalClientFingerprint)
+	}
+}
+
+func (h *darwinSvcHandler) applyFreeP2PRelays(ctx context.Context, nextRelays []RelayServerEntry, _ string) error {
+	h.configWriteMu.Lock()
+	curCfg, cfgPath := h.currentConfig()
+	effCur := ResolveEffectiveRelayEntries(curCfg.RelayServers, curCfg.ServerAddr, curCfg.ServerToken, curCfg.Token, 34880)
+	if !HasFreeP2PRelayServerEntries(effCur) || RelayServerEntriesEqual(effCur, nextRelays) {
+		h.configWriteMu.Unlock()
+		return nil
+	}
+	norm, err := ApplyRelayServersToServiceConfig(curCfg, nextRelays)
+	if err != nil {
+		h.configWriteMu.Unlock()
+		return err
+	}
+	if strings.TrimSpace(cfgPath) == "" {
+		cfgPath = ServiceConfigPath(norm.StateDir)
+	}
+	if err := SaveServiceConfigAtomic(cfgPath, norm); err != nil {
+		h.configWriteMu.Unlock()
+		return err
+	}
+	h.mu.Lock()
+	h.cfg = norm
+	h.configPath = cfgPath
+	if h.bridge != nil {
+		h.bridge.UpdateMeta(norm.DefaultLoginUser, norm.DarwinAppExeDir)
+	}
+	h.mu.Unlock()
+	h.configWriteMu.Unlock()
+
+	if sErr := syncDarwinServicePlist(norm, ""); sErr != nil {
+		log.Printf("[service] ⚠️ 同步 macOS 启动配置失败: %v", sErr)
+	}
+	if host := h.getActiveHost(); host != nil {
+		updCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if _, err := host.UpdateRelayServers(updCtx, norm.RelayServers); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *darwinSvcHandler) triggerReload() {
@@ -962,6 +1034,7 @@ func (h *darwinSvcHandler) buildStatusReply(logLines int) PipeStatusReply {
 	var extendStatus *ExtendDisplayStatusReply
 	var activeFilePeers []FilePeerSummary
 	var activeControllers []RemoteControllerInfo
+	var activeTerminals []TerminalSessionInfo
 	remoteControlled := false
 	if hostRunning && host != nil {
 		st := host.PairingStatus()
@@ -971,6 +1044,7 @@ func (h *darwinSvcHandler) buildStatusReply(logLines int) PipeStatusReply {
 		remoteControlled = host.IsRemoteControlled()
 		activeControllers = host.SnapshotControlStatus()
 		activeFilePeers = host.ActiveFilePeers()
+		activeTerminals = host.ActiveTerminalSessions()
 	}
 
 	return PipeStatusReply{
@@ -993,8 +1067,9 @@ func (h *darwinSvcHandler) buildStatusReply(logLines int) PipeStatusReply {
 		PendingUnpairs:        LoadPendingUnpairs(cfg.StateDir),
 		Pairing:               pairing,
 		ExtendDisplay:         extendStatus,
-		ActiveFilePeers:       activeFilePeers,
-		RecentLogs:            lines,
+		ActiveFilePeers:        activeFilePeers,
+		ActiveTerminalSessions: activeTerminals,
+		RecentLogs:             lines,
 		UpdatedAtUnixMs:       time.Now().UnixMilli(),
 	}
 }
@@ -1009,6 +1084,7 @@ func (h *darwinSvcHandler) HandleControlPipeRequest(req PipeRequest) PipeRespons
 		if req.Config == nil {
 			return PipeResponse{OK: false, Error: "缺少 config 参数"}
 		}
+		h.configWriteMu.Lock()
 		curCfg, _ := h.currentConfig()
 		incoming := *req.Config
 		PreserveRedactedConfigSecrets(&incoming, curCfg, req.PreserveEmptyToken, req.PreserveEmptyServerToken, req.PreserveEmptyRelayAddrs)
@@ -1023,10 +1099,12 @@ func (h *darwinSvcHandler) HandleControlPipeRequest(req PipeRequest) PipeRespons
 		}
 		norm, err := incoming.Normalized()
 		if err != nil {
+			h.configWriteMu.Unlock()
 			return PipeResponse{OK: false, Error: err.Error()}
 		}
 		cfgPath := ServiceConfigPath(norm.StateDir)
 		if err := SaveServiceConfigAtomic(cfgPath, norm); err != nil {
+			h.configWriteMu.Unlock()
 			return PipeResponse{OK: false, Error: fmt.Sprintf("保存配置失败: %v", err)}
 		}
 		h.mu.Lock()
@@ -1036,14 +1114,11 @@ func (h *darwinSvcHandler) HandleControlPipeRequest(req PipeRequest) PipeRespons
 			h.bridge.UpdateMeta(norm.DefaultLoginUser, norm.DarwinAppExeDir)
 		}
 		h.mu.Unlock()
+		h.configWriteMu.Unlock()
 		if sErr := syncDarwinServicePlist(norm, ""); sErr != nil {
 			log.Printf("[service] ⚠️ 同步 macOS 启动配置失败: %v", sErr)
 		}
-		if !ServiceRuntimeConfigEqual(norm, curCfg) {
-			h.triggerReload()
-		} else if host := h.getActiveHost(); host != nil && norm.LocalClientFingerprint != "" {
-			host.SetHostClientFingerprint(norm.LocalClientFingerprint)
-		}
+		h.applyConfigRuntimeDelta(norm, curCfg)
 		reply := h.buildStatusReply(req.LogLines)
 		return PipeResponse{OK: true, Status: &reply}
 
@@ -1105,6 +1180,13 @@ func (h *darwinSvcHandler) HandleControlPipeRequest(req PipeRequest) PipeRespons
 		executeServiceAckPendingUnpairs(curCfg, h.getActiveHost(), req)
 		return PipeResponse{OK: true}
 
+	case PipeActionSetPeerPunchStrength:
+		curCfg, _ := h.currentConfig()
+		if ok, errMsg := executeServiceSetPeerPunchStrength(curCfg, h.getActiveHost(), req); !ok {
+			return PipeResponse{OK: false, Error: errMsg}
+		}
+		return PipeResponse{OK: true}
+
 	case PipeActionRenameClient:
 		targetFP := NormalizeFingerprint(req.Fingerprint)
 		cleanName := SanitizeDeviceName(req.ClientName)
@@ -1134,6 +1216,24 @@ func (h *darwinSvcHandler) HandleControlPipeRequest(req PipeRequest) PipeRespons
 		curCfg, _ := h.currentConfig()
 		if ok, errMsg := executeServiceSetClientIdleAccess(curCfg, h.getActiveHost(), req); !ok {
 			return PipeResponse{OK: false, Error: errMsg}
+		}
+		reply := h.buildStatusReply(req.LogLines)
+		return PipeResponse{OK: true, Status: &reply}
+
+	case PipeActionSetClientIdleTerminal:
+		curCfg, _ := h.currentConfig()
+		if ok, errMsg := executeServiceSetClientIdleTerminal(curCfg, h.getActiveHost(), req); !ok {
+			return PipeResponse{OK: false, Error: errMsg}
+		}
+		reply := h.buildStatusReply(req.LogLines)
+		return PipeResponse{OK: true, Status: &reply}
+
+	case PipeActionTerminalKill, PipeActionTerminalRename, PipeActionTerminalReorder:
+		if host := h.getActiveHost(); host != nil {
+			resp := host.HandleControlPipeRequest(req)
+			if !resp.OK {
+				return resp
+			}
 		}
 		reply := h.buildStatusReply(req.LogLines)
 		return PipeResponse{OK: true, Status: &reply}
@@ -1286,6 +1386,10 @@ func RunService(hostArgs []string) error {
 	} else {
 		log.Printf("[service] ⚠️ 状态只读通道启动失败: %v", stErr)
 	}
+	go RunServiceFreeP2PAutoSyncLoop(ctx, ServiceFreeP2PSyncOptions{
+		GetConfig:   handler.currentConfig,
+		ApplyRelays: handler.applyFreeP2PRelays,
+	})
 
 	// Watch /dev/console ownership transitions (LoginWindow <-> Aqua) so active Remote Desktop
 	// sessions rebind cleanly to the new interactive session without dropping QUIC tunnels.

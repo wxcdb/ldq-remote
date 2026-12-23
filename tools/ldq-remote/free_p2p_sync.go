@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	tunnel "com.ldq/ldq-tunnel"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func isLegacyFreeP2PDisplayName(name string) bool {
@@ -33,6 +37,35 @@ func needsFreeP2PPresetBackfill(st relayPoolDiskState) bool {
 const defaultFreeP2PNodesURL = tunnel.DefaultFreeP2PNodesURL
 
 const maxFreeP2PManifestBytes = tunnel.MaxFreeP2PManifestBytes
+
+const (
+	freeP2PAutoSyncBaseInterval = 10 * time.Minute
+	freeP2PAutoSyncMaxJitter    = 2 * time.Minute
+)
+
+func hasFreeP2PRelayNodes(st relayPoolDiskState) bool {
+	for _, e := range st.Entries {
+		if isFreeP2PRelayEntry(e) || isLegacyFreeP2PRelayCandidate(e) {
+			return true
+		}
+	}
+	return false
+}
+
+func nextFreeP2PAutoSyncDelay(base, maxJitter time.Duration) time.Duration {
+	if base < 0 {
+		base = 0
+	}
+	if maxJitter <= 0 {
+		return base
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return base
+	}
+	n := binary.LittleEndian.Uint64(b[:]) % uint64(maxJitter+1)
+	return base + time.Duration(n)
+}
 
 // FreeP2PNodeSpec describes a single managed free P2P node in the cloud manifest JSON.
 type FreeP2PNodeSpec = tunnel.FreeP2PNodeSpec
@@ -385,6 +418,9 @@ func isPlaceholderHostError(rawURL string) bool {
 // SyncFreeP2PNodes fetches the remote free P2P node manifest, upserts entries into
 // relay_pool.json preserving existing node IDs, and propagates changes to bound profiles.
 func (a *App) SyncFreeP2PNodes() (FreeP2PSyncResult, error) {
+	a.freeP2PSyncMu.Lock()
+	defer a.freeP2PSyncMu.Unlock()
+
 	a.updateMu.Lock()
 	prefs := a.loadUpdatePrefsLocked()
 	mirrorPrefix := prefs.MirrorPrefix
@@ -521,4 +557,185 @@ func (a *App) maybeAutoBackfillFreeP2PPresets() bool {
 		return false
 	}
 	return a.runAutoBackfillFreeP2PPresets()
+}
+
+func (a *App) hasFreeP2PRelayNodes() bool {
+	if a == nil {
+		return false
+	}
+	a.relayPoolMu.Lock()
+	st, _, err := loadRelayPoolStateFromPath(a.relayPoolFilePath())
+	a.relayPoolMu.Unlock()
+	if err != nil {
+		return false
+	}
+	return hasFreeP2PRelayNodes(st)
+}
+
+func relayEntriesMatchIgnoringRedactedTokens(a, b []tunnel.RelayServerEntry, redacted bool) bool {
+	na := tunnel.NormalizeRelayServerEntries(a, 34880)
+	nb := tunnel.NormalizeRelayServerEntries(b, 34880)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if tunnel.CanonicalRelayAddrKey(na[i].Addr, 34880) != tunnel.CanonicalRelayAddrKey(nb[i].Addr, 34880) ||
+			strings.TrimSpace(na[i].Name) != strings.TrimSpace(nb[i].Name) ||
+			strings.TrimSpace(na[i].PresetKey) != strings.TrimSpace(nb[i].PresetKey) ||
+			na[i].P2POnly != nb[i].P2POnly {
+			return false
+		}
+		if !redacted && na[i].Token != nb[i].Token {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) trySyncRunningHostFreeP2PQuietly(poolEntries []RelayPoolEntry, hostIDs []string, enabledNodes []normalizedFreeP2PNode) bool {
+	if a == nil || strings.TrimSpace(a.pipeName) == "" {
+		return false
+	}
+	if a.pipeName == tunnel.ControlPipeName && strings.TrimSpace(a.stateDirOverride) != "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	statusResp, err := tunnel.CallControlPipe(ctx, a.pipeName, tunnel.PipeRequest{Action: tunnel.PipeActionGetStatus})
+	if err != nil && a.pipeName == tunnel.ControlPipeName && tunnel.StatusPipeName != "" {
+		statusResp, err = tunnel.CallControlPipe(ctx, tunnel.StatusPipeName, tunnel.PipeRequest{Action: tunnel.PipeActionGetStatus})
+	}
+	if err != nil || !statusResp.OK || statusResp.Status == nil {
+		return false
+	}
+
+	curCfg := statusResp.Status.Config
+	effCur := tunnel.ResolveEffectiveRelayEntries(curCfg.RelayServers, curCfg.ServerAddr, curCfg.ServerToken, curCfg.Token, 34880)
+	activeRelays := effCur
+	redacted := statusResp.Status.SecretsRedacted
+	changed := false
+
+	if nextRelays, merged := tunnel.MergeFreeP2PIntoRelayEntries(effCur, enabledNodes); merged {
+		applyCfg, normErr := tunnel.ApplyRelayServersToServiceConfig(curCfg, nextRelays)
+		if normErr == nil {
+			var preserveRelays []string
+			if redacted {
+				for _, e := range effCur {
+					if !tunnel.IsFreeP2PRelayServerEntry(e) && strings.TrimSpace(e.Token) == "" {
+						preserveRelays = append(preserveRelays, e.Addr)
+					}
+				}
+			}
+			// Never call execAdminPipeAction here so background sync never prompts UAC/sudo.
+			applyResp, applyErr := tunnel.CallControlPipe(ctx, a.pipeName, tunnel.PipeRequest{
+				Action:                   tunnel.PipeActionApplyConfig,
+				Config:                   &applyCfg,
+				PreserveEmptyToken:       redacted,
+				PreserveEmptyServerToken: false,
+				PreserveEmptyRelayAddrs:  preserveRelays,
+			})
+			if applyErr == nil && applyResp.OK && applyResp.Status != nil {
+				activeRelays = tunnel.ResolveEffectiveRelayEntries(
+					applyResp.Status.Config.RelayServers,
+					applyResp.Status.Config.ServerAddr,
+					applyResp.Status.Config.ServerToken,
+					applyResp.Status.Config.Token,
+					34880,
+				)
+				redacted = applyResp.Status.SecretsRedacted
+				changed = true
+			}
+		}
+	}
+
+	// If the background service already runs the exact same relay set selected in hostRelayIds
+	// (either just hot-applied above or synced independently by the service itself), clear stale HostSyncPending.
+	poolPath := a.relayPoolFilePath()
+	expectedRelays, _ := expandPoolIDsToRelayServers(poolEntries, hostIDs)
+	if len(expectedRelays) > 0 && relayEntriesMatchIgnoringRedactedTokens(expectedRelays, activeRelays, redacted) {
+		a.relayPoolMu.Lock()
+		st, _, loadErr := loadRelayPoolStateFromPath(poolPath)
+		if loadErr == nil && st.HostSyncPending {
+			st.HostSyncPending = false
+			if saveErr := saveRelayPoolStateAtomic(poolPath, st); saveErr == nil {
+				changed = true
+			}
+		}
+		a.relayPoolMu.Unlock()
+	}
+	return changed
+}
+
+func (a *App) runPeriodicFreeP2PSyncOnce() (FreeP2PSyncResult, bool, error) {
+	if a == nil || a.quitting.Load() || !a.hasFreeP2PRelayNodes() {
+		return FreeP2PSyncResult{}, false, nil
+	}
+	res, err := a.SyncFreeP2PNodes()
+	if err != nil {
+		return FreeP2PSyncResult{}, true, err
+	}
+	enabledNodes := make([]normalizedFreeP2PNode, 0, len(res.RelayPool))
+	for _, e := range res.RelayPool {
+		if isFreeP2PRelayEntry(e) {
+			enabledNodes = append(enabledNodes, normalizedFreeP2PNode{
+				PresetKey: strings.TrimSpace(e.PresetKey),
+				Name:      strings.TrimSpace(e.Name),
+				Addr:      strings.TrimSpace(e.Addr),
+				AddrKey:   canonicalRelayAddrKey(e.Addr, 34880),
+				Token:     e.Token,
+				P2POnly:   e.P2POnly,
+			})
+		}
+	}
+	hostUpdated := a.trySyncRunningHostFreeP2PQuietly(res.RelayPool, res.HostRelayPoolIDs, enabledNodes)
+	if hostUpdated {
+		a.relayPoolMu.Lock()
+		if st, _, loadErr := loadRelayPoolStateFromPath(a.relayPoolFilePath()); loadErr == nil {
+			res.HostSyncPending = st.HostSyncPending
+		}
+		a.relayPoolMu.Unlock()
+	}
+	if a.ctx != nil && (res.Added > 0 || res.Updated > 0 || res.Removed > 0 || hostUpdated) {
+		runtime.EventsEmit(a.ctx, "ldq:dashboard-refresh", true)
+		runtime.EventsEmit(a.ctx, "ldq:remote-hosts-updated", res.ClientSnapshot)
+	}
+	return res, true, nil
+}
+
+func (a *App) freeP2PAutoSyncLoop(ctx context.Context) {
+	if a == nil || a.usesCustomTestPipe() || strings.TrimSpace(a.stateDirOverride) != "" {
+		return
+	}
+	first := true
+	for {
+		var delay time.Duration
+		if first {
+			first = false
+			delay = nextFreeP2PAutoSyncDelay(tunnel.FreeP2PAutoSyncStartupBase, tunnel.FreeP2PAutoSyncStartupJitter)
+		} else {
+			delay = nextFreeP2PAutoSyncDelay(freeP2PAutoSyncBaseInterval, freeP2PAutoSyncMaxJitter)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if a.quitting.Load() {
+			return
+		}
+		res, ran, err := a.runPeriodicFreeP2PSyncOnce()
+		if !ran {
+			continue
+		}
+		if err != nil {
+			log.Printf("[free-p2p-sync] 定时自动同步失败: %v", err)
+			continue
+		}
+		if res.Added > 0 || res.Updated > 0 || res.Removed > 0 {
+			log.Printf("[free-p2p-sync] 定时自动同步完成: %s", res.Message)
+		}
+	}
 }

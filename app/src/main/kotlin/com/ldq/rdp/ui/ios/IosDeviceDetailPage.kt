@@ -90,7 +90,9 @@ internal fun IosDeviceDetailPage(
   onOpenAdvanced: () -> Unit,
   onOpenFileTransfer: () -> Unit,
   onDelete: () -> Unit,
+  onOpenTerminal: () -> Unit = {},
   onToggleAllowIdleAccessMe: ((Boolean) -> Unit)? = null,
+  onToggleAllowIdleTerminalMe: ((Boolean) -> Unit)? = null,
   isStandalonePortForwardActive: Boolean = false,
   onOpenPortForward: (() -> Unit)? = null,
 ) {
@@ -214,6 +216,10 @@ internal fun IosDeviceDetailPage(
     ) {
       /* ---------------- hero + quick actions ---------------- */
       val fileTransferEnabled = heroEnabled && canOpenStandaloneFileTransfer(profile)
+      val isTerminalHostSupported = hostOs.isBlank() || hostOs == "windows" || hostOs == "darwin"
+      val idleTerminalAllowed = isLiveSession ||
+        (isOnline && probeStatus?.controlDenied != true && probeStatus?.idleTerminalAllowed == true)
+      val terminalEnabled = fileTransferEnabled && isTerminalHostSupported && idleTerminalAllowed
       IosCard(radius = Ios.cardRadiusLarge) {
         Box(
           modifier = Modifier
@@ -332,12 +338,48 @@ internal fun IosDeviceDetailPage(
             }
             IosQuickActionDivider()
             IosQuickAction(
+              label = "终端",
+              glyph = IosGlyph.TERMINAL,
+              enabled = terminalEnabled,
+              modifier = Modifier.weight(1f),
+              onClick = onOpenTerminal,
+            )
+            IosQuickActionDivider()
+            IosQuickAction(
               label = "文件传输",
               glyph = IosGlyph.FOLDER,
               enabled = fileTransferEnabled,
               modifier = Modifier.weight(1f),
               onClick = onOpenFileTransfer,
             )
+          }
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(0.5.dp)
+              .background(Ios.separator()),
+          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IosQuickAction(
+              label = "端口映射",
+              glyph = IosGlyph.LINK,
+              enabled = onOpenPortForward != null,
+              modifier = Modifier.weight(1f),
+              onClick = { onOpenPortForward?.invoke() },
+            )
+            IosQuickActionDivider()
+            IosQuickAction(
+              label = ProfileSettingsSection.P2P.tileLabel,
+              glyph = IosGlyph.LINK,
+              modifier = Modifier.weight(1f),
+            ) {
+              onOpenSection(ProfileSettingsSection.P2P)
+            }
             IosQuickActionDivider()
             IosQuickAction(ProfileSettingsSection.MORE.tileLabel, IosGlyph.GRID, Modifier.weight(1f), onClick = onOpenAdvanced)
           }
@@ -457,6 +499,19 @@ internal fun IosDeviceDetailPage(
                 checked = !matchedClient.idleAccessDenied,
                 onCheckedChange = onToggleAllowIdleAccessMe,
               )
+              if (onToggleAllowIdleTerminalMe != null) {
+                IosSeparator(startInset = 16.dp)
+                IosSwitchRow(
+                  title = "未远控时允许使用远程终端",
+                  subtitle = if (matchedClient.idleTerminalAllowed) {
+                    "已允许：对方可在未远控时打开终端"
+                  } else {
+                    "已禁止：仅在远控进行中才能打开终端"
+                  },
+                  checked = matchedClient.idleTerminalAllowed,
+                  onCheckedChange = onToggleAllowIdleTerminalMe,
+                )
+              }
             }
           }
         }

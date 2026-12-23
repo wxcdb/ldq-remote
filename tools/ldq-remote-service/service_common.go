@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,6 +112,33 @@ func ServiceRuntimeConfigEqual(a, b ServiceConfig) bool {
 	nb.DisableBootAutostart = false
 	na.LocalClientFingerprint = ""
 	nb.LocalClientFingerprint = ""
+	ja, errA := json.Marshal(na)
+	jb, errB := json.Marshal(nb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return string(ja) == string(jb)
+}
+
+// ServiceConfigOnlyRelaysChanged reports whether two ServiceConfig values are identical
+// on all host runtime parameters except relay/signaling server fields (RelayServers,
+// ServerAddr, ServerToken). Changes meeting this check can be hot-applied to a running
+// HostService without tearing down active client sessions.
+func ServiceConfigOnlyRelaysChanged(a, b ServiceConfig) bool {
+	na := applyServiceConfigDefaults(a)
+	nb := applyServiceConfigDefaults(b)
+	na.DelayedAutoStart = false
+	nb.DelayedAutoStart = false
+	na.DisableBootAutostart = false
+	nb.DisableBootAutostart = false
+	na.LocalClientFingerprint = ""
+	nb.LocalClientFingerprint = ""
+	na.ServerAddr = ""
+	nb.ServerAddr = ""
+	na.ServerToken = ""
+	nb.ServerToken = ""
+	na.RelayServers = nil
+	nb.RelayServers = nil
 	ja, errA := json.Marshal(na)
 	jb, errB := json.Marshal(nb)
 	if errA != nil || errB != nil {
@@ -398,7 +426,21 @@ func executeServiceSetClientControl(cfg ServiceConfig, activeHost *HostService, 
 	if !store.SetControlAllowed(targetFP, req.AllowControl) {
 		return false, "未找到该已授权设备"
 	}
+	log.Printf("[service] 🔐 更新设备控制权限: fp=%s allowControl=%v", ShortFingerprint(targetFP), req.AllowControl)
 	if activeHost != nil {
+		activeHost.SyncTrustedClients()
+	}
+	return true, ""
+}
+
+func executeServiceSetPeerPunchStrength(cfg ServiceConfig, activeHost *HostService, req PipeRequest) (bool, string) {
+	cleanStr := normalizeSyncablePunchStrength(req.PunchStrength)
+	if cleanStr == "" || req.PunchStrengthUpdatedAtMs <= 0 {
+		return false, "无效打洞能力参数"
+	}
+	store := NewTrustedClientStore(AuthorizedClientsFilePath(cfg.StateDir), cfg.AllowClients)
+	adopted, _, _ := store.UpdatePeerPunchStrengthForPeer(req.Fingerprint, req.PeerHostFingerprint, cleanStr, req.PunchStrengthUpdatedAtMs)
+	if adopted && activeHost != nil {
 		activeHost.SyncTrustedClients()
 	}
 	return true, ""
@@ -419,6 +461,29 @@ func executeServiceSetClientIdleAccess(cfg ServiceConfig, activeHost *HostServic
 	if !store.SetIdleAccessAllowed(targetFP, req.AllowIdleAccess) {
 		return false, "更新文件与端口权限失败"
 	}
+	log.Printf("[service] 🔐 更新设备闲时文件/端口权限: fp=%s allowIdleAccess=%v", ShortFingerprint(targetFP), req.AllowIdleAccess)
+	if activeHost != nil {
+		activeHost.SyncTrustedClients()
+	}
+	return true, ""
+}
+
+func executeServiceSetClientIdleTerminal(cfg ServiceConfig, activeHost *HostService, req PipeRequest) (bool, string) {
+	targetFP := NormalizeFingerprint(req.Fingerprint)
+	if len(targetFP) != 64 {
+		return false, "无效设备指纹"
+	}
+	store := NewTrustedClientStore(AuthorizedClientsFilePath(cfg.StateDir), cfg.AllowClients)
+	if !store.IsAllowed(targetFP) {
+		return false, "未找到该已授权设备"
+	}
+	if req.AllowIdleTerminal && !store.IsControlAllowed(targetFP) {
+		return false, "请先开启“允许该设备控制本机”"
+	}
+	if !store.SetIdleTerminalAllowed(targetFP, req.AllowIdleTerminal) {
+		return false, "更新远程终端权限失败"
+	}
+	log.Printf("[service] 🔐 更新设备闲时远程终端权限: fp=%s allowIdleTerminal=%v", ShortFingerprint(targetFP), req.AllowIdleTerminal)
 	if activeHost != nil {
 		activeHost.SyncTrustedClients()
 	}

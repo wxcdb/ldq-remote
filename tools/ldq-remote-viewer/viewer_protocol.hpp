@@ -69,12 +69,16 @@ struct ViewerTelemetry {
   bool hasNetworkConfig = false;
   bool hasAutoSwitchRelay = false;
   bool hasAggressivePunch = false;
+  bool hasIdlePrewarmMode = false;
+  bool hasPunchStrength = false;
   bool hasRelayPool = false;
   bool hasRelayPoolIds = false;
   std::string sessionProtocol;
   std::string transportMode;
   bool autoSwitchRelay = true;
   bool aggressivePunch = true;
+  std::string idlePrewarmMode;
+  std::string punchStrength;
   std::string tunnelServer;
   int tunnelPort = 34880;
   std::string tunnelRoom;
@@ -178,9 +182,11 @@ struct ViewerConfig {
   bool privacyScreen = false;
   bool autoUnlockWindows = true;
   bool lockOnDisconnect = false;
+  bool requireAuthBeforeConnect = false;
   bool blockHostInput = false;
   bool androidKeepUnlocked = false;
   bool androidDimScreen = false;
+  bool androidBottomNav = false;
   std::string selectedDisplayId;
   std::map<std::string, DisplayOverrideConfig> displayOverrides;
   std::string themeMode = "dark";
@@ -188,6 +194,8 @@ struct ViewerConfig {
   std::string uiFont;
   bool autoSwitchRelay = true;
   bool aggressivePunch = true;
+  std::string idlePrewarmMode = "lan";
+  std::string punchStrength = "auto";
   std::string tunnelServer;
   int tunnelPort = 34880;
   std::string tunnelRoom = "win-pc";
@@ -854,9 +862,11 @@ inline bool parseViewerConfigJson(const std::string& line, ViewerConfig& cfg) {
     else if (k == "privacyScreen") cfg.privacyScreen = (v == "true");
     else if (k == "autoUnlockWindows") cfg.autoUnlockWindows = (v == "true");
     else if (k == "lockOnDisconnect") cfg.lockOnDisconnect = (v == "true");
+    else if (k == "requireAuthBeforeConnect") cfg.requireAuthBeforeConnect = (v == "true");
     else if (k == "blockHostInput") cfg.blockHostInput = (v == "true");
     else if (k == "androidKeepUnlocked") cfg.androidKeepUnlocked = (v == "true");
     else if (k == "androidDimScreen") cfg.androidDimScreen = (v == "true");
+    else if (k == "androidBottomNav") cfg.androidBottomNav = (v == "true");
     else if (k == "selectedDisplayId") cfg.selectedDisplayId = v;
     else if (k == "displayOverrides" && isCont) parseDisplayOverridesJson(v, cfg.displayOverrides);
     else if (k == "themeMode" && !v.empty()) cfg.themeMode = v;
@@ -864,6 +874,8 @@ inline bool parseViewerConfigJson(const std::string& line, ViewerConfig& cfg) {
     else if (k == "uiFont") cfg.uiFont = normalizeViewerFontFamily(v);
     else if (k == "autoSwitchRelay") cfg.autoSwitchRelay = (v == "true");
     else if (k == "aggressivePunch") cfg.aggressivePunch = (v == "true");
+    else if (k == "idlePrewarmMode" && !v.empty()) cfg.idlePrewarmMode = v;
+    else if (k == "punchStrength" && !v.empty()) cfg.punchStrength = v;
     else if (k == "tunnelServer") cfg.tunnelServer = v;
     else if (k == "tunnelPort") cfg.tunnelPort = std::atoi(v.c_str());
     else if (k == "tunnelRoom" && !v.empty()) cfg.tunnelRoom = v;
@@ -941,11 +953,15 @@ struct ControlMessage {
   bool muteWhenUnfocused = false;
   bool redirectClipboard = true;
   bool lockOnDisconnect = false;
+  bool hasRequireAuthBeforeConnect = false;
+  bool requireAuthBeforeConnect = false;
   bool blockHostInput = false;
   bool hasAndroidKeepUnlocked = false;
   bool androidKeepUnlocked = false;
   bool hasAndroidDimScreen = false;
   bool androidDimScreen = false;
+  bool hasAndroidBottomNav = false;
+  bool androidBottomNav = false;
   bool hasSelectedDisplayId = false;
   std::string selectedDisplayId;
   bool hasDisplayOverrides = false;
@@ -990,6 +1006,12 @@ inline bool parseControlMessageJson(const std::string& line, ControlMessage& msg
     } else if (k == "aggressivePunch") {
       msg.telemetry.aggressivePunch = (v == "true");
       msg.telemetry.hasAggressivePunch = true;
+    } else if (k == "idlePrewarmMode" && !v.empty()) {
+      msg.telemetry.idlePrewarmMode = v;
+      msg.telemetry.hasIdlePrewarmMode = true;
+    } else if (k == "punchStrength" && !v.empty()) {
+      msg.telemetry.punchStrength = v;
+      msg.telemetry.hasPunchStrength = true;
     } else if (k == "tunnelServer") {
       msg.telemetry.tunnelServer = v;
     } else if (k == "tunnelPort") {
@@ -1050,6 +1072,10 @@ inline bool parseControlMessageJson(const std::string& line, ControlMessage& msg
     }
     else if (k == "redirectClipboard") msg.redirectClipboard = (v == "true");
     else if (k == "lockOnDisconnect") msg.lockOnDisconnect = (v == "true");
+    else if (k == "requireAuthBeforeConnect") {
+      msg.requireAuthBeforeConnect = (v == "true");
+      msg.hasRequireAuthBeforeConnect = true;
+    }
     else if (k == "blockHostInput") msg.blockHostInput = (v == "true");
     else if (k == "androidKeepUnlocked") {
       msg.androidKeepUnlocked = (v == "true");
@@ -1057,6 +1083,9 @@ inline bool parseControlMessageJson(const std::string& line, ControlMessage& msg
     } else if (k == "androidDimScreen") {
       msg.androidDimScreen = (v == "true");
       msg.hasAndroidDimScreen = true;
+    } else if (k == "androidBottomNav") {
+      msg.androidBottomNav = (v == "true");
+      msg.hasAndroidBottomNav = true;
     } else if (k == "selectedDisplayId") {
       msg.selectedDisplayId = v;
       msg.hasSelectedDisplayId = true;
@@ -1250,6 +1279,7 @@ class DesktopControlClient {
     const std::string androidMode = cfg.isAndroidHost() ? cfg.androidResolutionMode : "";
     const bool keepUnlocked = cfg.isAndroidHost() && cfg.androidKeepUnlocked;
     const bool dimScreen = cfg.isAndroidHost() && cfg.androidDimScreen;
+    const bool bottomNav = cfg.isAndroidHost() && cfg.androidBottomNav;
     std::string line = "{\"cmd\":\"save_display\"";
     line += ",\"width\":" + std::to_string(cfg.width);
     line += ",\"height\":" + std::to_string(cfg.height);
@@ -1276,6 +1306,7 @@ class DesktopControlClient {
     line += ",\"blockHostInput\":" + std::string(cfg.blockHostInput ? "true" : "false");
     line += ",\"androidKeepUnlocked\":" + std::string(keepUnlocked ? "true" : "false");
     line += ",\"androidDimScreen\":" + std::string(dimScreen ? "true" : "false");
+    line += ",\"androidBottomNav\":" + std::string(bottomNav ? "true" : "false");
     if (!cfg.isAndroidHost()) {
       line += ",\"selectedDisplayId\":" + json_lite::escapeString(cfg.selectedDisplayId);
       line += ",\"displayOverrides\":" + serializeDisplayOverridesJson(cfg.displayOverrides);
@@ -1286,6 +1317,11 @@ class DesktopControlClient {
 
   void sendDisconnect() {
     sendLine("{\"cmd\":\"disconnect\"}");
+  }
+
+  void sendSetRequireAuth(bool enabled) {
+    sendLine(std::string("{\"cmd\":\"set_require_auth\",\"requireAuthBeforeConnect\":") +
+             (enabled ? "true" : "false") + "}");
   }
 
   void sendRetryReconnect() {
@@ -1305,6 +1341,10 @@ class DesktopControlClient {
     bool autoSwitchRelay = true;
     bool hasAggressivePunch = false;
     bool aggressivePunch = true;
+    bool hasIdlePrewarmMode = false;
+    std::string idlePrewarmMode;
+    bool hasPunchStrength = false;
+    std::string punchStrength;
     bool hasRelayPoolIds = false;
     std::vector<std::string> relayPoolIds;
     bool hasTunnelRoom = false;
@@ -1328,6 +1368,8 @@ class DesktopControlClient {
     if (u.hasTransportMode) out += ",\"transportMode\":" + json_lite::escapeString(u.transportMode);
     if (u.hasAutoSwitchRelay) out += std::string(",\"autoSwitchRelay\":") + (u.autoSwitchRelay ? "true" : "false");
     if (u.hasAggressivePunch) out += std::string(",\"aggressivePunch\":") + (u.aggressivePunch ? "true" : "false");
+    if (u.hasIdlePrewarmMode && !u.idlePrewarmMode.empty()) out += ",\"idlePrewarmMode\":" + json_lite::escapeString(u.idlePrewarmMode);
+    if (u.hasPunchStrength && !u.punchStrength.empty()) out += ",\"punchStrength\":" + json_lite::escapeString(u.punchStrength);
     if (u.hasRelayPoolIds) {
       out += ",\"relayPoolIds\":[";
       for (size_t i = 0; i < u.relayPoolIds.size(); ++i) {

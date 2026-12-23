@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tunnel "com.ldq/ldq-tunnel"
 )
@@ -475,5 +478,181 @@ func TestAutoBackfillLegacyFreeP2PWithoutPresetKeyMergesAutomatically(t *testing
 	}
 	if app.needsFreeP2PPresetBackfill() || app.runAutoBackfillFreeP2PPresets() {
 		t.Fatalf("expected no backfill once free group deleted leaving only manual node")
+	}
+}
+
+func TestPeriodicFreeP2PAutoSyncOnlyRunsWhenFreeNodesExist(t *testing.T) {
+	tmpDir := t.TempDir()
+	var reqCount atomic.Int32
+	var addr atomic.Value
+	addr.Store("p2p-v1.auto.test:34880")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"schemaVersion": 1,
+			"nodes": [
+				{"presetKey": "free-1", "name": "LDQ免费1", "addr": "` + addr.Load().(string) + `", "token": "t1", "p2pOnly": true}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	app := NewApp()
+	app.stateDirOverride = tmpDir
+	app.freeP2PNodesURL = srv.URL
+	app.updateHTTPClient = srv.Client()
+
+	// Empty pool -> must NOT fetch upstream.
+	if _, ran, err := app.runPeriodicFreeP2PSyncOnce(); ran || err != nil || reqCount.Load() != 0 {
+		t.Fatalf("expected empty pool to skip periodic sync: ran=%v err=%v req=%d", ran, err, reqCount.Load())
+	}
+
+	// Only manual node -> must NOT fetch upstream.
+	if _, err := app.SaveRelayPoolEntry(SaveRelayPoolEntryRequest{
+		Name:  "自建节点",
+		Addr:  "priv.example.com:34880",
+		Token: "ptok",
+	}); err != nil {
+		t.Fatalf("SaveRelayPoolEntry: %v", err)
+	}
+	if _, ran, err := app.runPeriodicFreeP2PSyncOnce(); ran || err != nil || reqCount.Load() != 0 {
+		t.Fatalf("expected manual-only pool to skip periodic sync: ran=%v err=%v req=%d", ran, err, reqCount.Load())
+	}
+
+	// Add free P2P node -> periodic sync runs and rotates domain.
+	if _, err := app.SyncFreeP2PNodes(); err != nil {
+		t.Fatalf("SyncFreeP2PNodes: %v", err)
+	}
+	before := reqCount.Load()
+	addr.Store("p2p-v2.auto.test:35880")
+	res, ran, err := app.runPeriodicFreeP2PSyncOnce()
+	if !ran || err != nil || reqCount.Load() != before+1 || res.Updated != 1 {
+		t.Fatalf("expected periodic sync rotation: ran=%v err=%v updated=%d req=%d->%d", ran, err, res.Updated, before, reqCount.Load())
+	}
+
+	// Delete free group -> periodic sync stops fetching again.
+	if _, err := app.DeleteRelayPoolEntry(FreeP2PRelayGroupID); err != nil {
+		t.Fatalf("DeleteRelayPoolEntry: %v", err)
+	}
+	beforeDel := reqCount.Load()
+	if _, ran, err := app.runPeriodicFreeP2PSyncOnce(); ran || err != nil || reqCount.Load() != beforeDel {
+		t.Fatalf("expected deleted free group to disable periodic sync: ran=%v err=%v req=%d->%d", ran, err, beforeDel, reqCount.Load())
+	}
+}
+
+func TestNextFreeP2PAutoSyncDelayBounds(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		d := nextFreeP2PAutoSyncDelay(freeP2PAutoSyncBaseInterval, freeP2PAutoSyncMaxJitter)
+		if d < freeP2PAutoSyncBaseInterval || d > freeP2PAutoSyncBaseInterval+freeP2PAutoSyncMaxJitter {
+			t.Fatalf("delay out of bounds: %v", d)
+		}
+	}
+	if d := nextFreeP2PAutoSyncDelay(freeP2PAutoSyncBaseInterval, 0); d != freeP2PAutoSyncBaseInterval {
+		t.Fatalf("expected exact base delay when jitter=0, got %v", d)
+	}
+}
+
+func TestTrySyncRunningHostFreeP2PQuietly(t *testing.T) {
+	tmpDir := t.TempDir()
+	pipeName := fmt.Sprintf(`\\.\pipe\ldq-freep2p-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	handler := &mockPipeHandler{
+		cfg: tunnel.ServiceConfig{
+			Room:             "win-pc",
+			Token:            "room-tok",
+			TargetAddr:       "127.0.0.1:3389",
+			StreamTargetAddr: "127.0.0.1:34890",
+			BindIP:           "auto",
+			StateDir:         tmpDir,
+			ServerAddr:       "priv.test:34890,p2p-old.test:34880",
+			RelayServers: []tunnel.RelayServerEntry{
+				{Name: "自建广州", Addr: "priv.test:34890", Token: "priv-tok"},
+				{Name: "LDQ免费P2P节点-1", Addr: "p2p-old.test:34880", Token: "free-old", PresetKey: "k1", P2POnly: true},
+			},
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stop, err := tunnel.StartControlPipeServer(ctx, pipeName, handler)
+	if err != nil {
+		t.Fatalf("StartControlPipeServer: %v", err)
+	}
+	defer stop()
+
+	app := NewApp()
+	app.pipeName = pipeName
+	app.stateDirOverride = tmpDir
+
+	manifestJSON := `{
+		"schemaVersion": 1,
+		"updatedAt": "2026-12-23T01:00:00Z",
+		"nodes": [
+			{"presetKey": "k1", "name": "LDQ免费P2P节点-1", "addr": "p2p-new.test", "token": "free-new", "p2pOnly": true, "enabled": true},
+			{"presetKey": "k4", "name": "LDQ免费P2P节点-4", "addr": "p2p-4.test", "token": "free-4", "p2pOnly": true, "enabled": true}
+		]
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(manifestJSON))
+	}))
+	defer srv.Close()
+	app.freeP2PNodesURL = srv.URL
+	app.updateHTTPClient = srv.Client()
+
+	seed := relayPoolDiskState{
+		Entries: []RelayPoolEntry{
+			{ID: "priv-1", Name: "自建广州", Addr: "priv.test:34890", Token: "priv-tok"},
+			{ID: "free-1", Name: "LDQ免费P2P节点-1", Addr: "p2p-old.test:34880", Token: "free-old", PresetKey: "k1", P2POnly: true},
+		},
+		HostRelayIDs:       []string{"priv-1", "free-1"},
+		DefaultPairIDs:     []string{"free-1"},
+		BootstrappedFromV1: true,
+		HostSyncPending:    true,
+	}
+	if err := saveRelayPoolStateAtomic(app.relayPoolFilePath(), seed); err != nil {
+		t.Fatalf("saveRelayPoolStateAtomic: %v", err)
+	}
+
+	res, ran, err := app.runPeriodicFreeP2PSyncOnce()
+	if !ran || err != nil {
+		t.Fatalf("runPeriodicFreeP2PSyncOnce failed: ran=%v err=%v", ran, err)
+	}
+	if res.HostSyncPending {
+		t.Fatalf("expected HostSyncPending cleared after quiet hot-apply, got true")
+	}
+
+	handler.mu.Lock()
+	gotRelays := append([]tunnel.RelayServerEntry(nil), handler.cfg.RelayServers...)
+	handler.mu.Unlock()
+	if len(gotRelays) != 3 {
+		t.Fatalf("expected 3 relays on service after quiet sync, got %+v", gotRelays)
+	}
+	if gotRelays[0].Addr != "priv.test:34890" || tunnel.CanonicalRelayAddrKey(gotRelays[1].Addr, 34880) != "p2p-new.test:34880" || tunnel.CanonicalRelayAddrKey(gotRelays[2].Addr, 34880) != "p2p-4.test:34880" {
+		t.Fatalf("unexpected relays applied to service: %+v", gotRelays)
+	}
+	if gotRelays[1].Token != "free-new" || gotRelays[2].Token != "free-4" {
+		t.Fatalf("expected updated free tokens applied, got %+v", gotRelays)
+	}
+}
+
+func TestDarwinMeteredHotspotParsers(t *testing.T) {
+	routeSample := "   route to: default\ndestination: default\n  interface: en0\n"
+	if got := parseDarwinDefaultRouteInterface(routeSample); got != "en0" {
+		t.Fatalf("expected en0, got %q", got)
+	}
+	if got := parseDarwinDefaultRouteInterface("interface: en0;bad\n"); got != "" {
+		t.Fatalf("expected invalid interface rejected, got %q", got)
+	}
+	if !isDarwinDHCPVendorSpecificMetered("ANDROID_METERED") {
+		t.Fatal("expected ASCII ANDROID_METERED to match")
+	}
+	if !isDarwinDHCPVendorSpecificMetered("41:4e:44:52:4f:49:44:5f:4d:45:54:45:52:45:44") {
+		t.Fatal("expected colon-hex ANDROID_METERED to match")
+	}
+	if !isDarwinDHCPVendorSpecificMetered("data { 0x41, 0x4e, 0x44, 0x52, 0x4f, 0x49, 0x44, 0x5f, 0x4d, 0x45, 0x54, 0x45, 0x52, 0x45, 0x44 }") {
+		t.Fatal("expected brace-hex ANDROID_METERED to match")
+	}
+	if isDarwinDHCPVendorSpecificMetered("0x0102030405060708090a0b0c0d0e0f") {
+		t.Fatal("expected unrelated vendor option not to match")
 	}
 }

@@ -336,6 +336,8 @@ fun IosHostPage(
   onOpenRoomKey: () -> Unit,
   overlayDiscoveryEnabled: Boolean = true,
   onToggleOverlayDiscovery: (Boolean) -> Unit = {},
+  meteredMode: String = "auto",
+  onChangeMeteredMode: (String) -> Unit = {},
 ) {
   val actions = LocalHostActions.current
   val context = LocalContext.current
@@ -573,6 +575,34 @@ fun IosHostPage(
           checked = overlayDiscoveryEnabled,
           onCheckedChange = onToggleOverlayDiscovery,
         )
+      }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      IosGroupLabel("网络策略")
+      IosCard {
+        Column(
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "流量计费模式",
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+            color = TextPrimary,
+          )
+          Text(
+            text = "检测到蜂窝流量或计费热点时限制后台预热扫端口与强力打洞速率",
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = Ios.secondaryLabel(),
+          )
+          val meteredOptions = listOf("auto", "on", "off")
+          IosSegmented(
+            items = listOf("自动识别", "始终开启", "关闭"),
+            selectedIndex = meteredOptions.indexOf(meteredMode).coerceAtLeast(0),
+            onSelect = { idx -> onChangeMeteredMode(meteredOptions[idx]) },
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
     }
 

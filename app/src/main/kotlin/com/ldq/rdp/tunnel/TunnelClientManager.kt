@@ -50,6 +50,10 @@ data class TunnelEndpointConfig(
   val allowRelayFallback: Boolean,
   val autoSwitchRelay: Boolean = true,
   val aggressivePunch: Boolean = true,
+  val punchStrength: String = "auto",
+  val punchStrengthUpdatedAtMs: Long = 0L,
+  val idlePrewarmMode: String = "lan",
+  val meteredNetwork: Boolean = false,
   val idleStandby: Boolean = false,
   val punchTimeoutMs: Int = 2800,
   val dialTimeoutMs: Int = 0,
@@ -215,7 +219,69 @@ data class HostTrustedClient(
   val source: String = "",
   val controlDenied: Boolean = false,
   val idleAccessDenied: Boolean = false,
+  val idleTerminalAllowed: Boolean = false,
   val peerHostFingerprint: String = "",
+  val punchStrength: String = "",
+  val punchStrengthUpdatedAtMs: Long = 0L,
+)
+
+data class RemoteTerminalShellOption(
+  val id: String = "",
+  val label: String = "",
+  val path: String = "",
+)
+
+data class RemoteTerminalSessionInfo(
+  val sessionId: String = "",
+  val title: String = "",
+  val customTitle: Boolean = false,
+  val shell: String = "",
+  val shellLabel: String = "",
+  val elevated: Boolean = true,
+  val username: String = "",
+  val pid: Long = 0L,
+  val cols: Int = 80,
+  val rows: Int = 24,
+  val state: String = "running",
+  val exitCode: Int = 0,
+  val createdAtMs: Long = 0L,
+  val lastActiveMs: Long = 0L,
+  val attachedCount: Int = 0,
+  val ownerFp: String = "",
+  val ownerName: String = "",
+  val seq: Long = 0L,
+)
+
+data class RemoteTerminalOpenResponse(
+  val ok: Boolean = false,
+  val hostOs: String = "",
+  val error: String = "",
+  val errorCode: String = "",
+  val session: RemoteTerminalSessionInfo? = null,
+  val sessions: List<RemoteTerminalSessionInfo> = emptyList(),
+  val availableShells: List<RemoteTerminalShellOption> = emptyList(),
+  val replayBaseSeq: Long = 0L,
+  val currentSeq: Long = 0L,
+  val needsLogon: Boolean = false,
+  val defaultUser: String = "",
+)
+
+data class RemoteTerminalOpenResult(
+  val ok: Boolean = false,
+  val error: String = "",
+  val termHandle: Long = 0L,
+  val resp: RemoteTerminalOpenResponse = RemoteTerminalOpenResponse(),
+)
+
+data class RemoteTerminalEvent(
+  val ok: Boolean = false,
+  val hasEvent: Boolean = false,
+  val kind: String = "", // "data" | "title" | "exit" | "closed"
+  val dataBase64: String = "",
+  val seq: Long = 0L,
+  val title: String = "",
+  val exitCode: Int = 0,
+  val error: String = "",
 )
 
 data class HostStatusSnapshot(
@@ -271,6 +337,7 @@ data class HostProbeStatus(
   val activeControllers: List<RemoteControllerInfo> = emptyList(),
   val controlDenied: Boolean = false,
   val idleAccessDenied: Boolean = false,
+  val idleTerminalAllowed: Boolean = false,
   val peerUnpaired: Boolean = false,
   val peerUnpairedAtMs: Long = 0L,
   val overlayIps: List<String> = emptyList(),
@@ -343,6 +410,8 @@ data class TunnelStatusSnapshot(
   val candidateStats: List<RouteQualitySnapshot> = emptyList(),
   val debugNetemPreset: String = "",
   val relayDisabled: Boolean = false,
+  val punchStrength: String = "",
+  val punchStrengthUpdatedAtMs: Long = 0L,
   val hostUpdating: Boolean = false,
   val hostUpdatingReason: String = "",
   val sessionEndedReason: String = "",
@@ -386,6 +455,8 @@ interface TunnelBridge {
   fun getStatusJson(handle: Long): String
   fun setAutoSwitchRelay(handle: Long, enabled: Boolean) = Unit
   fun setAggressivePunch(handle: Long, enabled: Boolean) = Unit
+  fun setPunchStrength(handle: Long, strength: String, updatedAtMs: Long) = Unit
+  fun setRoomPunchStrength(room: String, strength: String, updatedAtMs: Long) = Unit
   fun setIdleStandby(handle: Long, idle: Boolean) = Unit
   fun closeControlStreams(handle: Long) = Unit
   fun closeStandbyTunnels() = Unit
@@ -413,6 +484,9 @@ interface TunnelBridge {
 
   fun unpairRemotePeerJson(requestJson: String): String =
     """{"ok":false,"error":"bridge does not support unpair notification"}"""
+
+  fun syncPunchStrengthJson(requestJson: String): String =
+    """{"ok":false,"error":"bridge does not support signaling policy sync"}"""
 
   fun startHostJson(configJson: String): String =
     """{"ok":false,"error":"bridge does not support android host"}"""
@@ -449,6 +523,36 @@ interface TunnelBridge {
   fun hostSetClientIdleAccessOfflineJson(stateDir: String, fp: String, allowed: Boolean): String =
     """{"ok":false,"error":"bridge does not support android host"}"""
 
+  fun hostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String =
+    """{"ok":false,"error":"bridge does not support android host"}"""
+
+  fun hostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String =
+    """{"ok":false,"error":"bridge does not support android host"}"""
+
+  fun terminalListJson(handle: Long): String =
+    """{"ok":false,"error":"bridge does not support terminal"}"""
+
+  fun terminalKillJson(handle: Long, sessionId: String): String =
+    """{"ok":false,"error":"bridge does not support terminal"}"""
+
+  fun terminalRenameJson(handle: Long, sessionId: String, title: String): String =
+    """{"ok":false,"error":"bridge does not support terminal"}"""
+
+  fun terminalReorderJson(handle: Long, sessionIdsJson: String): String =
+    """{"ok":false,"error":"bridge does not support terminal"}"""
+
+  fun terminalOpenJson(handle: Long, requestJson: String): String =
+    """{"ok":false,"error":"bridge does not support terminal"}"""
+
+  fun terminalWriteBase64(termHandle: Long, dataBase64: String): Boolean = false
+
+  fun terminalResize(termHandle: Long, cols: Int, rows: Int): Boolean = false
+
+  fun terminalPollEventJson(termHandle: Long, timeoutMs: Int): String =
+    """{"ok":false,"hasEvent":true,"kind":"closed","error":"bridge does not support terminal"}"""
+
+  fun terminalClose(termHandle: Long, kill: Boolean) {}
+
   fun hostUnpinClientOfflineJson(stateDir: String, fp: String): String =
     """{"ok":false,"error":"bridge does not support android host"}"""
 
@@ -470,6 +574,9 @@ interface TunnelBridge {
   fun hostInvalidateWallpaper(handle: Long) = Unit
 
   fun hostUpdateScreenSize(handle: Long, width: Int, height: Int) = Unit
+
+  fun hostUpdateRelayServersJson(handle: Long, relayServersJson: String): String =
+    """{"ok":false,"error":"bridge does not support relay hot update"}"""
 
   fun pollHostStreamRequestJson(handle: Long, timeoutMs: Int): String =
     """{"ok":false,"error":"bridge does not support on-demand stream consent"}"""
@@ -511,6 +618,12 @@ object JniTunnelBridge : TunnelBridge {
     NativeTunnel.nativeSetAutoSwitchRelay(handle, enabled)
   override fun setAggressivePunch(handle: Long, enabled: Boolean) {
     runCatching { NativeTunnel.nativeSetAggressivePunch(handle, enabled) }
+  }
+  override fun setPunchStrength(handle: Long, strength: String, updatedAtMs: Long) {
+    runCatching { NativeTunnel.nativeSetPunchStrength(handle, strength, updatedAtMs) }
+  }
+  override fun setRoomPunchStrength(room: String, strength: String, updatedAtMs: Long) {
+    runCatching { NativeTunnel.nativeSetRoomPunchStrength(room, strength, updatedAtMs) }
   }
   override fun setIdleStandby(handle: Long, idle: Boolean) {
     runCatching { NativeTunnel.nativeSetIdleStandby(handle, idle) }
@@ -557,6 +670,12 @@ object JniTunnelBridge : TunnelBridge {
     NativeTunnel.nativeUnpairRemotePeerJson(requestJson)
   }.getOrElse { err ->
     """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "通知对方解除配对失败")}}"""
+  }
+
+  override fun syncPunchStrengthJson(requestJson: String): String = runCatching {
+    NativeTunnel.nativeSyncPunchStrengthJson(requestJson)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "通过信令同步打洞能力失败")}}"""
   }
 
   override fun startHostJson(configJson: String): String = runCatching {
@@ -629,6 +748,66 @@ object JniTunnelBridge : TunnelBridge {
     """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改设备权限失败")}}"""
   }
 
+  override fun hostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String = runCatching {
+    NativeTunnel.nativeHostSetClientIdleTerminalJson(handle, fp, allowed)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改终端权限失败")}}"""
+  }
+
+  override fun hostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String = runCatching {
+    NativeTunnel.nativeHostSetClientIdleTerminalOfflineJson(stateDir, fp, allowed)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改终端权限失败")}}"""
+  }
+
+  override fun terminalListJson(handle: Long): String = runCatching {
+    NativeTunnel.nativeTerminalListJson(handle)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "获取终端会话失败")}}"""
+  }
+
+  override fun terminalKillJson(handle: Long, sessionId: String): String = runCatching {
+    NativeTunnel.nativeTerminalKillJson(handle, sessionId)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "结束终端会话失败")}}"""
+  }
+
+  override fun terminalRenameJson(handle: Long, sessionId: String, title: String): String = runCatching {
+    NativeTunnel.nativeTerminalRenameJson(handle, sessionId, title)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "重命名终端失败")}}"""
+  }
+
+  override fun terminalReorderJson(handle: Long, sessionIdsJson: String): String = runCatching {
+    NativeTunnel.nativeTerminalReorderJson(handle, sessionIdsJson)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "调整终端顺序失败")}}"""
+  }
+
+  override fun terminalOpenJson(handle: Long, requestJson: String): String = runCatching {
+    NativeTunnel.nativeTerminalOpenJson(handle, requestJson)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "打开远程终端失败")}}"""
+  }
+
+  override fun terminalWriteBase64(termHandle: Long, dataBase64: String): Boolean = runCatching {
+    NativeTunnel.nativeTerminalWriteBase64(termHandle, dataBase64)
+  }.getOrDefault(false)
+
+  override fun terminalResize(termHandle: Long, cols: Int, rows: Int): Boolean = runCatching {
+    NativeTunnel.nativeTerminalResize(termHandle, cols, rows)
+  }.getOrDefault(false)
+
+  override fun terminalPollEventJson(termHandle: Long, timeoutMs: Int): String = runCatching {
+    NativeTunnel.nativeTerminalPollEventJson(termHandle, timeoutMs)
+  }.getOrElse { err ->
+    """{"ok":false,"hasEvent":true,"kind":"closed","error":${TunnelClientManager.quoteJson(err.message ?: "终端连接中断")}}"""
+  }
+
+  override fun terminalClose(termHandle: Long, kill: Boolean) {
+    runCatching { NativeTunnel.nativeTerminalClose(termHandle, kill) }
+  }
+
   override fun hostUnpinClientOfflineJson(stateDir: String, fp: String): String = runCatching {
     NativeTunnel.nativeHostUnpinClientOfflineJson(stateDir, fp)
   }.getOrElse { err ->
@@ -671,6 +850,12 @@ object JniTunnelBridge : TunnelBridge {
 
   override fun hostUpdateScreenSize(handle: Long, width: Int, height: Int) {
     runCatching { NativeTunnel.nativeHostUpdateScreenSize(handle, width, height) }
+  }
+
+  override fun hostUpdateRelayServersJson(handle: Long, relayServersJson: String): String = runCatching {
+    NativeTunnel.nativeHostUpdateRelayServersJson(handle, relayServersJson)
+  }.getOrElse { err ->
+    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "热更新节点列表失败")}}"""
   }
 
   override fun pollHostStreamRequestJson(handle: Long, timeoutMs: Int): String = runCatching {
@@ -845,6 +1030,19 @@ class TunnelClientManager(
   fun setAggressivePunch(handle: Long, enabled: Boolean) {
     if (handle > 0L && bridge.isAvailable()) {
       bridge.setAggressivePunch(handle, enabled)
+    }
+  }
+
+  fun setPunchStrength(handle: Long, strength: String, updatedAtMs: Long) {
+    if (handle > 0L && bridge.isAvailable()) {
+      bridge.setPunchStrength(handle, strength, updatedAtMs)
+    }
+  }
+
+  fun setRoomPunchStrength(room: String, strength: String, updatedAtMs: Long) {
+    val cleanRoom = room.trim()
+    if (cleanRoom.isNotEmpty() && bridge.isAvailable()) {
+      bridge.setRoomPunchStrength(cleanRoom, strength, updatedAtMs)
     }
   }
 
@@ -1282,6 +1480,27 @@ class TunnelClientManager(
     return parseUnpairRemotePeerResponse(bridge.unpairRemotePeerJson(reqJson))
   }
 
+  fun syncPunchStrengthViaSignaling(
+    profile: ConnectionProfile,
+    identityDir: String,
+    strengthWire: String = profile.punchStrength.wireValue,
+    updatedAtMs: Long = profile.punchStrengthUpdatedAtMs,
+    timeoutMs: Int = 2600,
+  ): Result<Pair<String, Long>> {
+    if (!bridge.isAvailable()) {
+      return Result.failure(
+        IllegalStateException("P2P 隧道原生库加载失败: ${bridge.getLoadError() ?: "未找到 libldqtunnel.so"}")
+      )
+    }
+    val endpoint = resolveEndpointConfig(profile, identityDir)
+    if (endpoint.token.isBlank() || endpoint.peerFingerprint.trim().length != 64 || updatedAtMs <= 0L) {
+      return Result.failure(IllegalStateException("缺少对端证书指纹、密钥或同步时间戳"))
+    }
+    val reqJson = buildSyncPunchStrengthJson(endpoint, strengthWire, updatedAtMs, timeoutMs)
+    syncWifiNetworkHint()
+    return parseSyncPunchStrengthResponse(bridge.syncPunchStrengthJson(reqJson))
+  }
+
   fun fetchWallpaper(
     profile: ConnectionProfile,
     identityDir: String,
@@ -1394,6 +1613,113 @@ class TunnelClientManager(
     return parseHostClientActionResponse(bridge.hostSetClientIdleAccessOfflineJson(stateDir, fp, allowed), "更新文件与端口权限失败")
   }
 
+  fun hostSetClientIdleTerminal(handle: Long, fp: String, allowed: Boolean): Result<HostClientActionResult> {
+    if (handle <= 0L || !bridge.isAvailable()) {
+      return Result.failure(IllegalStateException("请先启动被控端服务"))
+    }
+    return parseHostClientActionResponse(bridge.hostSetClientIdleTerminalJson(handle, fp, allowed), "更新远程终端权限失败")
+  }
+
+  fun hostSetClientIdleTerminalOffline(stateDir: String, fp: String, allowed: Boolean): Result<HostClientActionResult> {
+    if (!bridge.isAvailable() || stateDir.isBlank()) {
+      return Result.failure(IllegalStateException("原生隧道库不可用"))
+    }
+    return parseHostClientActionResponse(bridge.hostSetClientIdleTerminalOfflineJson(stateDir, fp, allowed), "更新远程终端权限失败")
+  }
+
+  fun terminalList(tunnelHandle: Long): RemoteTerminalOpenResponse {
+    if (tunnelHandle <= 0L || !bridge.isAvailable()) {
+      return RemoteTerminalOpenResponse(ok = false, error = "隧道未连接")
+    }
+    return parseTerminalOpenResponse(bridge.terminalListJson(tunnelHandle))
+  }
+
+  fun terminalKill(tunnelHandle: Long, sessionId: String): RemoteTerminalOpenResponse {
+    if (tunnelHandle <= 0L || !bridge.isAvailable()) {
+      return RemoteTerminalOpenResponse(ok = false, error = "隧道未连接")
+    }
+    return parseTerminalOpenResponse(bridge.terminalKillJson(tunnelHandle, sessionId))
+  }
+
+  fun terminalRename(tunnelHandle: Long, sessionId: String, title: String): RemoteTerminalOpenResponse {
+    if (tunnelHandle <= 0L || !bridge.isAvailable()) {
+      return RemoteTerminalOpenResponse(ok = false, error = "隧道未连接")
+    }
+    return parseTerminalOpenResponse(bridge.terminalRenameJson(tunnelHandle, sessionId, title))
+  }
+
+  fun terminalReorder(tunnelHandle: Long, sessionIds: List<String>): RemoteTerminalOpenResponse {
+    if (tunnelHandle <= 0L || !bridge.isAvailable() || sessionIds.isEmpty()) {
+      return RemoteTerminalOpenResponse(ok = false, error = "隧道未连接")
+    }
+    val jsonArr = sessionIds.joinToString(prefix = "[", postfix = "]") { quoteJson(it) }
+    return parseTerminalOpenResponse(bridge.terminalReorderJson(tunnelHandle, jsonArr))
+  }
+
+  fun terminalOpen(
+    tunnelHandle: Long,
+    action: String,
+    sessionId: String = "",
+    shell: String = "",
+    cols: Int = 80,
+    rows: Int = 24,
+    elevated: Boolean = true,
+    lastSeq: Long = 0L,
+    username: String = "",
+    password: String = "",
+    domain: String = "",
+    forceLogon: Boolean = false,
+    clientName: String = "",
+  ): RemoteTerminalOpenResult {
+    if (tunnelHandle <= 0L || !bridge.isAvailable()) {
+      return RemoteTerminalOpenResult(ok = false, error = "隧道未连接")
+    }
+    val reqJson = buildString {
+      append('{')
+      append("\"action\":").append(quoteJson(action)).append(',')
+      if (sessionId.isNotBlank()) append("\"sessionId\":").append(quoteJson(sessionId)).append(',')
+      if (shell.isNotBlank()) append("\"shell\":").append(quoteJson(shell)).append(',')
+      append("\"cols\":").append(cols.coerceIn(20, 500)).append(',')
+      append("\"rows\":").append(rows.coerceIn(5, 200)).append(',')
+      append("\"elevated\":").append(elevated).append(',')
+      if (lastSeq > 0L) append("\"lastSeq\":").append(lastSeq).append(',')
+      if (username.isNotBlank()) append("\"username\":").append(quoteJson(username)).append(',')
+      if (password.isNotEmpty()) append("\"password\":").append(quoteJson(password)).append(',')
+      if (domain.isNotBlank()) append("\"domain\":").append(quoteJson(domain)).append(',')
+      if (forceLogon) append("\"forceLogon\":true,")
+      append("\"clientName\":").append(quoteJson(clientName))
+      append('}')
+    }
+    return parseTerminalOpenResult(bridge.terminalOpenJson(tunnelHandle, reqJson))
+  }
+
+  fun terminalWriteBase64(termHandle: Long, dataBase64: String): Boolean {
+    if (termHandle <= 0L || dataBase64.isEmpty() || !bridge.isAvailable()) return false
+    return bridge.terminalWriteBase64(termHandle, dataBase64)
+  }
+
+  fun terminalWriteBytes(termHandle: Long, data: ByteArray): Boolean {
+    if (termHandle <= 0L || data.isEmpty() || !bridge.isAvailable()) return false
+    return bridge.terminalWriteBase64(termHandle, Base64.getEncoder().encodeToString(data))
+  }
+
+  fun terminalResize(termHandle: Long, cols: Int, rows: Int): Boolean {
+    if (termHandle <= 0L || !bridge.isAvailable()) return false
+    return bridge.terminalResize(termHandle, cols, rows)
+  }
+
+  fun terminalPollEvent(termHandle: Long, timeoutMs: Int = 250): RemoteTerminalEvent {
+    if (termHandle <= 0L || !bridge.isAvailable()) {
+      return RemoteTerminalEvent(ok = false, hasEvent = true, kind = "closed", error = "terminal closed")
+    }
+    return parseTerminalEvent(bridge.terminalPollEventJson(termHandle, timeoutMs))
+  }
+
+  fun terminalClose(termHandle: Long, kill: Boolean) {
+    if (termHandle <= 0L || !bridge.isAvailable()) return
+    bridge.terminalClose(termHandle, kill)
+  }
+
   fun hostUnpinClientOffline(stateDir: String, fp: String, passive: Boolean = false): Result<HostClientActionResult> {
     if (!bridge.isAvailable() || stateDir.isBlank()) {
       return Result.failure(IllegalStateException("原生隧道库不可用"))
@@ -1451,6 +1777,27 @@ class TunnelClientManager(
     if (handle > 0L && width > 0 && height > 0 && bridge.isAvailable()) {
       bridge.hostUpdateScreenSize(handle, width, height)
     }
+  }
+
+  fun hostUpdateRelayServers(handle: Long, relayServers: List<RelayServerEntry>): Result<Boolean> {
+    if (handle <= 0L || !bridge.isAvailable()) {
+      return Result.failure(IllegalStateException("被控端未启动"))
+    }
+    val clean = normalizeRelayServerEntries(relayServers)
+    if (clean.isEmpty()) {
+      return Result.failure(IllegalArgumentException("中转节点列表不能为空"))
+    }
+    val payload = buildString {
+      appendRelayServersArrayJson(this, clean)
+    }
+    val resp = parseJsonObject(bridge.hostUpdateRelayServersJson(handle, payload))
+    val ok = resp["ok"] as? Boolean ?: false
+    if (!ok) {
+      val err = (resp["error"] as? String)?.ifBlank { "热更新节点列表失败" } ?: "热更新节点列表失败"
+      return Result.failure(IllegalStateException(err))
+    }
+    val changed = resp["changed"] as? Boolean ?: false
+    return Result.success(changed)
   }
 
   fun pollHostStreamRequest(handle: Long, timeoutMs: Int = 1500): Result<HostStreamConsentEvent?> {
@@ -1813,6 +2160,8 @@ class TunnelClientManager(
       val isRelayOnly = profile.transportMode == TransportMode.RELAY_ONLY
       val isExplicitRelay = isRelayRoute(preferredRoute)
       val ovEnabled = runCatching { AndroidVpnNetworkHelper.isOverlayDiscoveryEnabled() }.getOrDefault(true)
+      val disableAggressive = isRelayOnly || isExplicitRelay || (!profile.aggressivePunch && profile.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE)
+      val effectivePunchStrengthWire = if (disableAggressive) "none" else profile.punchStrength.wireValue
       return TunnelEndpointConfig(
         serverHost = serverHost,
         serverPort = serverPort,
@@ -1823,7 +2172,11 @@ class TunnelClientManager(
         mode = if (isRelayOnly || isExplicitRelay) "relay" else "p2p",
         allowRelayFallback = if (isRelayOnly) false else (profile.autoSwitchRelay || isExplicitRelay),
         autoSwitchRelay = if (isRelayOnly) false else profile.autoSwitchRelay,
-        aggressivePunch = if (isRelayOnly || isExplicitRelay) false else profile.aggressivePunch,
+        aggressivePunch = !disableAggressive && profile.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE,
+        punchStrength = effectivePunchStrengthWire,
+        punchStrengthUpdatedAtMs = profile.punchStrengthUpdatedAtMs,
+        idlePrewarmMode = profile.idlePrewarmMode.wireValue,
+        meteredNetwork = runCatching { AndroidNetworkPolicy.isEffectiveMetered() }.getOrDefault(false),
         identityDir = identityDir,
         peerFingerprint = profile.peerCertFingerprint.trim(),
         preferredRoute = preferredRoute.trim(),
@@ -1870,6 +2223,18 @@ class TunnelClientManager(
       append("\"allowRelayFallback\":").append(cfg.allowRelayFallback).append(',')
       append("\"autoSwitchRelay\":").append(cfg.autoSwitchRelay).append(',')
       append("\"aggressivePunch\":").append(cfg.aggressivePunch).append(',')
+      if (cfg.punchStrength.isNotBlank()) {
+        append("\"punchStrength\":").append(quoteJson(cfg.punchStrength)).append(',')
+      }
+      if (cfg.punchStrengthUpdatedAtMs > 0L) {
+        append("\"punchStrengthUpdatedAtMs\":").append(cfg.punchStrengthUpdatedAtMs).append(',')
+      }
+      if (cfg.idlePrewarmMode.isNotBlank()) {
+        append("\"idlePrewarmMode\":").append(quoteJson(cfg.idlePrewarmMode)).append(',')
+      }
+      if (cfg.meteredNetwork) {
+        append("\"meteredNetwork\":true,")
+      }
       if (cfg.idleStandby) {
         append("\"idleStandby\":true,")
       }
@@ -1964,6 +2329,27 @@ class TunnelClientManager(
         throw IllegalStateException(asJsonString(rawObj["error"]).ifBlank { "通知对方解除配对失败" })
       }
       UnpairRemotePeerResult(acked = asJsonBool(rawObj["acked"]))
+    }
+
+    fun buildSyncPunchStrengthJson(
+      endpoint: TunnelEndpointConfig,
+      strengthWire: String,
+      updatedAtMs: Long,
+      timeoutMs: Int = 2600,
+    ): String = buildString {
+      append('{')
+      appendEndpointControlFields(this, endpoint, defaultAndroidDeviceName(), timeoutMs)
+      append(",\"punchStrength\":").append(quoteJson(strengthWire))
+      append(",\"updatedAtMs\":").append(updatedAtMs)
+      append('}')
+    }
+
+    fun parseSyncPunchStrengthResponse(rawJson: String): Result<Pair<String, Long>> = runCatching {
+      val rawObj = parseJsonObject(rawJson)
+      if (!asJsonBool(rawObj["ok"])) {
+        throw IllegalStateException(asJsonString(rawObj["error"]).ifBlank { "通过信令同步打洞能力失败" })
+      }
+      asJsonString(rawObj["punchStrength"]).trim() to asJsonLong(rawObj["updatedAtMs"])
     }
 
     fun parseKickRemoteSessionResponse(rawJson: String): Result<KickRemoteSessionResult> = runCatching {
@@ -2223,6 +2609,7 @@ class TunnelClientManager(
           activeControllers = parseRemoteControllerList(obj["activeControllers"]),
           controlDenied = asJsonBool(obj["controlDenied"]),
           idleAccessDenied = asJsonBool(obj["controlDenied"]) || asJsonBool(obj["idleAccessDenied"]),
+          idleTerminalAllowed = !asJsonBool(obj["controlDenied"]) && asJsonBool(obj["idleTerminalAllowed"]),
           peerUnpaired = asJsonBool(obj["peerUnpaired"]),
           peerUnpairedAtMs = asJsonLong(obj["peerUnpairedAtMs"]).coerceAtLeast(0L),
           overlayIps = parseJsonStringList(obj["overlayIps"]),
@@ -2545,9 +2932,106 @@ class TunnelClientManager(
           source = asJsonString(m["source"]),
           controlDenied = asJsonBool(m["controlDenied"]),
           idleAccessDenied = asJsonBool(m["controlDenied"]) || asJsonBool(m["idleAccessDenied"]),
+          idleTerminalAllowed = !asJsonBool(m["controlDenied"]) && asJsonBool(m["idleTerminalAllowed"]),
           peerHostFingerprint = asJsonString(m["peerHostFingerprint"]).trim(),
+          punchStrength = asJsonString(m["punchStrength"]).trim(),
+          punchStrengthUpdatedAtMs = asJsonLong(m["punchStrengthUpdatedAtMs"]),
         )
       }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseTerminalSessionInfoMap(raw: Any?): RemoteTerminalSessionInfo? {
+      val m = raw as? Map<String, Any?> ?: return null
+      val sid = asJsonString(m["sessionId"]).trim()
+      if (sid.isEmpty()) return null
+      return RemoteTerminalSessionInfo(
+        sessionId = sid,
+        title = asJsonString(m["title"]),
+        customTitle = asJsonBool(m["customTitle"]),
+        shell = asJsonString(m["shell"]),
+        shellLabel = asJsonString(m["shellLabel"]),
+        elevated = asJsonBool(m["elevated"]),
+        username = asJsonString(m["username"]),
+        pid = asJsonLong(m["pid"]),
+        cols = asJsonLong(m["cols"]).toInt().coerceAtLeast(20),
+        rows = asJsonLong(m["rows"]).toInt().coerceAtLeast(5),
+        state = asJsonString(m["state"]).ifBlank { "running" },
+        exitCode = asJsonLong(m["exitCode"]).toInt(),
+        createdAtMs = asJsonLong(m["createdAtMs"]),
+        lastActiveMs = asJsonLong(m["lastActiveMs"]),
+        attachedCount = asJsonLong(m["attachedCount"]).toInt(),
+        ownerFp = asJsonString(m["ownerFp"]),
+        ownerName = asJsonString(m["ownerName"]),
+        seq = asJsonLong(m["seq"]),
+      )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseTerminalOpenResponseMap(m: Map<String, Any?>?): RemoteTerminalOpenResponse {
+      if (m == null) return RemoteTerminalOpenResponse(ok = false, error = "响应为空")
+      val shellsRaw = (m["availableShells"] as? List<*>) ?: emptyList<Any?>()
+      val shells = shellsRaw.mapNotNull { item ->
+        val sm = item as? Map<String, Any?> ?: return@mapNotNull null
+        val id = asJsonString(sm["id"]).trim()
+        if (id.isEmpty()) return@mapNotNull null
+        RemoteTerminalShellOption(
+          id = id,
+          label = asJsonString(sm["label"]).ifBlank { id },
+          path = asJsonString(sm["path"]),
+        )
+      }
+      val sessionsRaw = (m["sessions"] as? List<*>) ?: emptyList<Any?>()
+      val sessions = sessionsRaw.mapNotNull { parseTerminalSessionInfoMap(it) }
+      return RemoteTerminalOpenResponse(
+        ok = asJsonBool(m["ok"]),
+        hostOs = asJsonString(m["hostOs"]),
+        error = asJsonString(m["error"]),
+        errorCode = asJsonString(m["errorCode"]),
+        session = parseTerminalSessionInfoMap(m["session"]),
+        sessions = sessions,
+        availableShells = shells,
+        replayBaseSeq = asJsonLong(m["replayBaseSeq"]),
+        currentSeq = asJsonLong(m["currentSeq"]),
+        needsLogon = asJsonBool(m["needsLogon"]),
+        defaultUser = asJsonString(m["defaultUser"]),
+      )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseTerminalOpenResponse(raw: String): RemoteTerminalOpenResponse {
+      val parsed = parseJsonObject(raw) as? Map<String, Any?>
+        ?: return RemoteTerminalOpenResponse(ok = false, error = "解析终端响应失败")
+      return parseTerminalOpenResponseMap(parsed)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseTerminalOpenResult(raw: String): RemoteTerminalOpenResult {
+      val parsed = parseJsonObject(raw) as? Map<String, Any?>
+        ?: return RemoteTerminalOpenResult(ok = false, error = "解析终端打开结果失败")
+      val resp = parseTerminalOpenResponseMap(parsed["resp"] as? Map<String, Any?>)
+      return RemoteTerminalOpenResult(
+        ok = asJsonBool(parsed["ok"]),
+        error = asJsonString(parsed["error"]).ifBlank { resp.error },
+        termHandle = asJsonLong(parsed["termHandle"]),
+        resp = resp,
+      )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseTerminalEvent(raw: String): RemoteTerminalEvent {
+      val parsed = parseJsonObject(raw) as? Map<String, Any?>
+        ?: return RemoteTerminalEvent(ok = false, hasEvent = true, kind = "closed", error = "解析终端事件失败")
+      return RemoteTerminalEvent(
+        ok = asJsonBool(parsed["ok"]),
+        hasEvent = asJsonBool(parsed["hasEvent"]),
+        kind = asJsonString(parsed["kind"]),
+        dataBase64 = asJsonString(parsed["dataBase64"]),
+        seq = asJsonLong(parsed["seq"]),
+        title = asJsonString(parsed["title"]),
+        exitCode = asJsonLong(parsed["exitCode"]).toInt(),
+        error = asJsonString(parsed["error"]),
+      )
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -2927,6 +3411,8 @@ class TunnelClientManager(
         candidateStats = parseRouteQualityList(rawObj["candidateStats"]),
         debugNetemPreset = rawObj["debugNetemPreset"]?.toString().orEmpty(),
         relayDisabled = rawObj["relayDisabled"]?.toString() == "true",
+        punchStrength = rawObj["punchStrength"]?.toString().orEmpty(),
+        punchStrengthUpdatedAtMs = rawObj["punchStrengthUpdatedAtMs"]?.toString()?.toLongOrNull() ?: 0L,
         hostUpdating = rawObj["hostUpdating"]?.toString() == "true",
         hostUpdatingReason = rawObj["hostUpdatingReason"]?.toString().orEmpty(),
         sessionEndedReason = rawObj["sessionEndedReason"]?.toString().orEmpty(),

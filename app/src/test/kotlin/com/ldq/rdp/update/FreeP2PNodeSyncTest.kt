@@ -235,17 +235,17 @@ class FreeP2PNodeSyncTest {
     assertEquals(listOf("free-id-1", "free-id-2"), freshOut.hostRelayPoolIds)
     assertEquals(listOf("free-id-1", "free-id-2"), freshOut.poolState.defaultPairIds)
 
-    // User manually cleared host mounts -> manual sync must respect empty selection when autoMountHostIfEmpty=false.
-    val respectedEmptyOut = mergeFreeP2PNodes(
+    // 已启用集合统一驱动配对默认与本机被控挂载：同步后本机挂载跟随已启用集合。
+    val unifiedHostOut = mergeFreeP2PNodes(
       currentState = freshOut.poolState,
       currentProfiles = emptyList(),
       manifest = m1,
       currentHostRelayIds = emptyList(),
       autoMountHostIfEmpty = false,
     )
-    assertFalse(respectedEmptyOut.hostRelayAutoMounted)
-    assertFalse(respectedEmptyOut.hostRelayPoolChanged)
-    assertEquals(emptyList<String>(), respectedEmptyOut.hostRelayPoolIds)
+    assertFalse(unifiedHostOut.hostRelayAutoMounted)
+    assertTrue(unifiedHostOut.hostRelayPoolChanged)
+    assertEquals(listOf("free-id-1", "free-id-2"), unifiedHostOut.hostRelayPoolIds)
 
     // Upstream disables free-1 -> disabled ID is pruned from hostRelayPoolIds.
     val m2 = parseFreeP2PNodesManifest(
@@ -360,8 +360,42 @@ class FreeP2PNodeSyncTest {
     val display = buildRelayPoolDisplayItems(outcome.poolState.entries)
     assertEquals(listOf("m1", FREE_P2P_GROUP_ID), display.map { it.id })
     assertEquals(listOf("old-1", "new-1"), outcome.poolState.defaultPairIds)
-    assertEquals(listOf("m1", "old-1", "new-1"), outcome.hostRelayPoolIds)
+    assertEquals(listOf("old-1", "new-1"), outcome.hostRelayPoolIds)
     assertEquals(listOf("m1", "old-1", "new-1"), outcome.profiles.single().relayPoolIds)
+  }
+
+  @Test
+  fun hasFreeP2PRelayNodesAndAutoSyncDelayBoundsWork() {
+    assertFalse(hasFreeP2PRelayNodes(emptyList()))
+    assertFalse(
+      hasFreeP2PRelayNodes(
+        listOf(RelayPoolEntry(id = "m1", name = "自建广州", addr = "gz.priv.test:34880")),
+      ),
+    )
+    assertTrue(
+      hasFreeP2PRelayNodes(
+        listOf(RelayPoolEntry(id = "f1", name = "Free", addr = "f1.test:34880", presetKey = "k1", p2pOnly = true)),
+      ),
+    )
+    assertTrue(
+      hasFreeP2PRelayNodes(
+        listOf(RelayPoolEntry(id = "old", name = "LDQ免费P2P节点-1", addr = "old.test:34880", p2pOnly = true)),
+      ),
+    )
+
+    assertEquals(FREE_P2P_AUTO_SYNC_INTERVAL_MS, nextFreeP2PAutoSyncDelayMs(randomFraction = 0.0))
+    assertEquals(
+      FREE_P2P_AUTO_SYNC_INTERVAL_MS + FREE_P2P_AUTO_SYNC_MAX_JITTER_MS,
+      nextFreeP2PAutoSyncDelayMs(randomFraction = 1.0),
+    )
+    assertEquals(
+      FREE_P2P_AUTO_SYNC_INTERVAL_MS + FREE_P2P_AUTO_SYNC_MAX_JITTER_MS / 2,
+      nextFreeP2PAutoSyncDelayMs(randomFraction = 0.5),
+    )
+
+    FreeP2PAutoSyncCoordinator.markSynced(nowMs = 1_000_000L)
+    assertFalse(FreeP2PAutoSyncCoordinator.shouldRunAutoSync(nowMs = 1_000_000L + 30_000L))
+    assertTrue(FreeP2PAutoSyncCoordinator.shouldRunAutoSync(nowMs = 1_000_000L + 120_000L))
   }
 
   private fun assertNullOrEmptyCheck(entry: RelayPoolEntry?) {

@@ -83,6 +83,7 @@ internal object AndroidHostTunnelController {
   private var wallpaperColorsListener: WallpaperManager.OnColorsChangedListener? = null
   private var wallpaperChangedReceiver: BroadcastReceiver? = null
   private val pollWakeSignal = AtomicBoolean(false)
+  private val lastSyncedPunchTsByFp = java.util.concurrent.ConcurrentHashMap<String, Long>()
   @Volatile var lastCancelledConsentReqId: Long = 0L
     private set
 
@@ -349,6 +350,15 @@ internal object AndroidHostTunnelController {
       errFallback = "设置文件与端口权限失败",
       onlineCall = { h -> tunnelManager.hostSetClientIdleAccess(h, fp, allowed) },
       offlineCall = { dir -> tunnelManager.hostSetClientIdleAccessOffline(dir, fp, allowed) },
+    )
+  }
+
+  fun setClientIdleTerminalAllowedNow(context: Context?, fp: String, allowed: Boolean) {
+    executeTrustedClientMutation(
+      context = context,
+      errFallback = "设置远程终端权限失败",
+      onlineCall = { h -> tunnelManager.hostSetClientIdleTerminal(h, fp, allowed) },
+      offlineCall = { dir -> tunnelManager.hostSetClientIdleTerminalOffline(dir, fp, allowed) },
     )
   }
 
@@ -945,6 +955,35 @@ internal object AndroidHostTunnelController {
     return cur.activeServiceConnCount > 0 || cur.controllers.isNotEmpty()
   }
 
+  private fun consumePeerPunchStrengthsIfNeeded(
+    appCtx: Context,
+    clients: List<com.ldq.rdp.tunnel.HostTrustedClient>,
+  ) {
+    val candidates = clients.filter {
+      it.punchStrengthUpdatedAtMs > 0L && it.punchStrength.isNotBlank()
+    }
+    if (candidates.isEmpty()) return
+    val repo by lazy { ProfileRepository(appCtx) }
+    for (tc in candidates) {
+      val key = tc.fingerprint.trim().uppercase()
+      if (key.length != 64) continue
+      val prev = lastSyncedPunchTsByFp[key] ?: 0L
+      if (tc.punchStrengthUpdatedAtMs <= prev) continue
+      lastSyncedPunchTsByFp[key] = tc.punchStrengthUpdatedAtMs
+      runCatching {
+        repo.applySyncedPunchStrengthByPeer(
+          peerClientFp = tc.fingerprint,
+          peerHostFp = tc.peerHostFingerprint,
+          strengthWire = tc.punchStrength,
+          updatedAtMs = tc.punchStrengthUpdatedAtMs,
+        )
+      }.onFailure {
+        lastSyncedPunchTsByFp.remove(key, tc.punchStrengthUpdatedAtMs)
+        Log.w(TAG, "consumePeerPunchStrengths failed: ${it.message}")
+      }
+    }
+  }
+
   private fun applyHostStatusSnapshot(
     appCtx: Context,
     handle: Long,
@@ -953,6 +992,7 @@ internal object AndroidHostTunnelController {
   ) {
     consumeBidirectionalPairingIfNeeded(appCtx, st.pairing)
     consumePendingUnpairsIfNeeded(appCtx, st.pendingUnpairs, handle)
+    consumePeerPunchStrengthsIfNeeded(appCtx, st.trustedClients)
     val firstControllerName = st.controllers.firstOrNull()?.deviceName?.trim().orEmpty()
     if (firstControllerName.isNotEmpty()) {
       lastActiveCallerName = firstControllerName
@@ -1121,6 +1161,34 @@ internal object AndroidHostTunnelController {
     if (poolIds.isEmpty()) return emptyList()
     val poolState = ProfileRepository(appCtx).loadRelayPoolState()
     return com.ldq.rdp.model.expandRelayPoolIds(poolState.entries, poolIds)
+  }
+
+  fun hotUpdateRelayServersAsync(
+    context: Context,
+    poolIds: List<String>,
+    onFallbackRestart: (() -> Unit)? = null,
+  ) {
+    val appCtx = context.applicationContext
+    val handle = currentHandle()
+    if (handle <= 0L) return
+    scope.launch {
+      val relays = runCatching { resolveSelectedHostRelays(appCtx, poolIds) }.getOrDefault(emptyList())
+      if (relays.isEmpty()) {
+        onFallbackRestart?.invoke()
+        return@launch
+      }
+      val curHandle = currentHandle()
+      if (curHandle <= 0L) return@launch
+      val res = tunnelManager.hostUpdateRelayServers(curHandle, relays)
+      res.onSuccess { changed ->
+        if (changed) {
+          Log.i(TAG, "Hot-updated Android host relay servers without dropping active sessions (count=${relays.size})")
+        }
+      }.onFailure { err ->
+        Log.w(TAG, "Hot-update Android host relay servers failed: ${err.message}", err)
+        onFallbackRestart?.invoke()
+      }
+    }
   }
 
   private fun registerWallpaperObserverLocked(appCtx: Context) {

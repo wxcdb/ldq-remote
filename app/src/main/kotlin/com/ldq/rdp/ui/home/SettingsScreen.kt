@@ -281,6 +281,8 @@ fun SettingsScreen(
   onInboundPaired: () -> Unit = {},
   overlayDiscoveryEnabled: Boolean = true,
   onToggleOverlayDiscovery: (Boolean) -> Unit = {},
+  meteredMode: String = "auto",
+  onChangeMeteredMode: (String) -> Unit = {},
   scrollToHostOnOpen: Boolean = false,
   onConsumeScrollToHost: () -> Unit = {},
   onBack: () -> Unit,
@@ -388,6 +390,8 @@ fun SettingsScreen(
         onOpenRoomKey = { push(IosSettingsRoute.ROOM_KEY) },
         overlayDiscoveryEnabled = overlayDiscoveryEnabled,
         onToggleOverlayDiscovery = onToggleOverlayDiscovery,
+        meteredMode = meteredMode,
+        onChangeMeteredMode = onChangeMeteredMode,
       )
 
       IosSettingsRoute.PERMISSIONS -> IosPermissionPage(

@@ -38,6 +38,8 @@ import com.ldq.rdp.model.AndroidResolutionPolicy
 import com.ldq.rdp.model.CodecMode
 import com.ldq.rdp.model.ConnectionProfile
 import com.ldq.rdp.model.DeviceDisplayResolver
+import com.ldq.rdp.model.IdlePrewarmMode
+import com.ldq.rdp.model.PunchStrength
 import com.ldq.rdp.model.RelayPoolEntry
 import com.ldq.rdp.model.isFreeP2PRelayEntry
 import com.ldq.rdp.model.SessionProtocol
@@ -50,6 +52,7 @@ import com.ldq.rdp.model.buildVideoEncoderOptions
 import com.ldq.rdp.model.resolveVideoEncoderSubtitle
 import com.ldq.rdp.ui.home.ProfileSettingsSection
 import com.ldq.rdp.ui.components.shouldShowAccessibilityRestrictedSettingsGuide
+import com.ldq.rdp.ui.security.DeviceConnectAuthGate
 import com.ldq.rdp.ui.theme.AppBackground
 import com.ldq.rdp.ui.theme.SurfaceBase
 import com.ldq.rdp.ui.theme.TextPrimary
@@ -73,6 +76,7 @@ internal fun IosSectionEditorPage(
   multiControlEnabled: Boolean,
   onOpenAccessibilitySettings: () -> Unit,
   onOpenPoolSettings: () -> Unit,
+  onRequireAuthChangedImmediately: ((Boolean) -> Unit)? = null,
   onDismissForSubAction: () -> Unit,
   onShowA11yGuide: () -> Unit,
   onDismiss: () -> Unit,
@@ -109,13 +113,17 @@ internal fun IosSectionEditorPage(
           onOpenAccessibilitySettings = onOpenAccessibilitySettings,
           onShowA11yGuide = onShowA11yGuide,
         )
-        ProfileSettingsSection.SECURITY -> SecuritySection(form)
+        ProfileSettingsSection.SECURITY -> SecuritySection(
+          form = form,
+          onRequireAuthChangedImmediately = onRequireAuthChangedImmediately,
+        )
         ProfileSettingsSection.NETWORK -> NetworkSection(
           form = form,
           relayPool = relayPool,
           onDismissForSubAction = onDismissForSubAction,
           onOpenPoolSettings = onOpenPoolSettings,
         )
+        ProfileSettingsSection.P2P -> P2PSection(form)
         ProfileSettingsSection.MORE -> MoreSection(form)
       }
     }
@@ -649,8 +657,37 @@ private fun InputSection(
 /* ------------------------------------------------------------------------------------------ */
 
 @Composable
-private fun SecuritySection(form: ProfileEditorFormState) {
+private fun SecuritySection(
+  form: ProfileEditorFormState,
+  onRequireAuthChangedImmediately: ((Boolean) -> Unit)? = null,
+) {
+  val context = LocalContext.current
   var reveal by remember { mutableStateOf(false) }
+
+  SectionGroup("连接验证") {
+    IosCard {
+      IosSwitchRow(
+        title = "连接前验证",
+        subtitle = "新建连接（远控、终端、双向文件传输、独立端口映射）前验证指纹或锁屏密码",
+        checked = form.requireAuthBeforeConnect,
+        onCheckedChange = { targetEnabled ->
+          if (targetEnabled != form.requireAuthBeforeConnect) {
+            val deviceLabel = form.initial.name.ifBlank {
+              form.initial.tunnelRoom.ifBlank { form.initial.host }
+            }
+            DeviceConnectAuthGate.toggleRequireAuthWithPrompt(
+              context = context,
+              targetEnabled = targetEnabled,
+              deviceLabel = deviceLabel,
+            ) { nextEnabled ->
+              form.requireAuthBeforeConnect = nextEnabled
+              onRequireAuthChangedImmediately?.invoke(nextEnabled)
+            }
+          }
+        },
+      )
+    }
+  }
 
   if (form.isAndroidHost) {
     IosCard {
@@ -862,13 +899,6 @@ private fun NetworkSection(
         checked = form.autoSwitchRelay,
         onCheckedChange = { form.autoSwitchRelay = it },
       )
-      IosSeparator(16.dp)
-      IosSwitchRow(
-        title = "强力 P2P 打洞",
-        subtitle = "常规打洞失败后升级多端口穿透",
-        checked = form.aggressivePunch,
-        onCheckedChange = { form.aggressivePunch = it },
-      )
     }
   }
 
@@ -990,6 +1020,73 @@ private fun NetworkSection(
     )
   }
   IosFootnote("首次连接会自动记录对方证书指纹，之后连接都会校验。")
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* P2P                                                                                                                                            */
+/* ------------------------------------------------------------------------------------------ */
+
+@Composable
+private fun P2PSection(form: ProfileEditorFormState) {
+  val prewarmOpts = IdlePrewarmMode.entries
+  val strengthOpts = PunchStrength.entries
+  if (form.transportMode != TransportMode.P2P_FIRST) {
+    IosFootnote("当前传输模式为「${form.transportMode.displayName}」，以下 P2P 策略仅在「P2P 直连」模式下生效。")
+  }
+  SectionGroup("预热策略") {
+    IosCard {
+      Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = "空闲隧道预热",
+          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+          color = TextPrimary,
+        )
+        IosSegmented(
+          items = prewarmOpts.map { it.displayName },
+          selectedIndex = prewarmOpts.indexOf(form.idlePrewarmMode).coerceAtLeast(0),
+          onSelect = { idx -> form.idlePrewarmMode = prewarmOpts[idx] },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+          text = form.idlePrewarmMode.description,
+          style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+          color = Ios.secondaryLabel(),
+        )
+      }
+    }
+  }
+  SectionGroup("打洞能力") {
+    IosCard {
+      Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text = "P2P 打洞强度",
+          style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+          color = TextPrimary,
+        )
+        IosSegmented(
+          items = strengthOpts.map { it.displayName },
+          selectedIndex = strengthOpts.indexOf(form.punchStrength).coerceAtLeast(0),
+          onSelect = { idx ->
+            val next = strengthOpts[idx]
+            form.punchStrength = next
+            form.aggressivePunch = next != PunchStrength.GENTLE
+          },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+          text = form.punchStrength.description,
+          style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+          color = Ios.secondaryLabel(),
+        )
+      }
+    }
+  }
 }
 
 /* ------------------------------------------------------------------------------------------ */

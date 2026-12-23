@@ -86,6 +86,7 @@ final class DesktopControlClient {
             "blockHostInput": cfg.blockHostInput,
             "androidKeepUnlocked": cfg.isHostAndroid && cfg.androidKeepUnlocked,
             "androidDimScreen": cfg.isHostAndroid && cfg.androidDimScreen,
+            "androidBottomNav": cfg.isHostAndroid && cfg.androidBottomNav,
         ]
         if !cfg.isHostAndroid {
             obj["selectedDisplayId"] = cfg.selectedDisplayId
@@ -138,6 +139,13 @@ final class DesktopControlClient {
 
     func sendDisconnect() {
         sendJSONObject(["cmd": "disconnect"])
+    }
+
+    func sendSetRequireAuth(_ enabled: Bool) {
+        sendJSONObject([
+            "cmd": "set_require_auth",
+            "requireAuthBeforeConnect": enabled,
+        ])
     }
 
     func sendRetryReconnect() {

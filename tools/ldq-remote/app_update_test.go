@@ -61,7 +61,18 @@ func TestCompareSemverAndMirrorNormalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	if mode := detectInstallModeFromExePath(filepath.Join(instDir, "ldq-remote.exe")); mode != "installer" {
-		t.Fatalf("expected installer mode, got %q", mode)
+		t.Fatalf("expected legacy unins000.exe installer mode, got %q", mode)
+	}
+
+	newInstDir := filepath.Join(tmpDir, "installed-native")
+	if err := os.MkdirAll(newInstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newInstDir, "ldq-uninstall.exe"), []byte("unins"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if mode := detectInstallModeFromExePath(filepath.Join(newInstDir, "ldq-remote.exe")); mode != "installer" {
+		t.Fatalf("expected native ldq-uninstall.exe installer mode, got %q", mode)
 	}
 }
 
@@ -527,6 +538,23 @@ func TestEvaluateDarwinStartupServiceSync(t *testing.T) {
 	previewOverwrite.BundleStrModTimeUnix = 3000
 	if sync, _, reason := evaluateDarwinStartupServiceSync(previewOverwrite); !sync || reason != "streamer_binary_newer" {
 		t.Fatalf("expected streamer_binary_newer sync, got sync=%v reason=%q", sync, reason)
+	}
+
+	// Same semver + missing or newer ldq-term-host must sync.
+	termHostMissing := hotpatched
+	termHostMissing.BundleSvcSHA256 = hotpatched.InstSvcSHA256
+	termHostMissing.BundleStrSHA256 = hotpatched.InstStrSHA256
+	termHostMissing.BundleTermHostSHA256 = "eee"
+	termHostMissing.InstTermHostSHA256 = ""
+	if sync, _, reason := evaluateDarwinStartupServiceSync(termHostMissing); !sync || reason != "termhost_binary_missing" {
+		t.Fatalf("expected termhost_binary_missing sync, got sync=%v reason=%q", sync, reason)
+	}
+	termHostNewer := termHostMissing
+	termHostNewer.InstTermHostSHA256 = "fff"
+	termHostNewer.BundleTermHostModTimeUnix = 3000
+	termHostNewer.InstTermHostModTimeUnix = 2000
+	if sync, _, reason := evaluateDarwinStartupServiceSync(termHostNewer); !sync || reason != "termhost_binary_newer" {
+		t.Fatalf("expected termhost_binary_newer sync, got sync=%v reason=%q", sync, reason)
 	}
 
 	// Same binaries, user relocated .app from Downloads -> Applications and removed old Downloads copy.

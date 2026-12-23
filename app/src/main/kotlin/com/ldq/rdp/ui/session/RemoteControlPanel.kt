@@ -109,6 +109,7 @@ import com.ldq.rdp.ui.components.SegmentedControl
 import com.ldq.rdp.ui.components.StatusDot
 import com.ldq.rdp.ui.components.shouldShowAccessibilityRestrictedSettingsGuide
 import com.ldq.rdp.ui.home.RelayPoolChipSelector
+import com.ldq.rdp.ui.security.DeviceConnectAuthGate
 import com.ldq.rdp.ui.ios.IosGlyph
 import com.ldq.rdp.ui.ios.IosIcon
 import com.ldq.rdp.ui.theme.AccentOnWhite
@@ -470,7 +471,9 @@ internal fun RemoteSessionControlPanelCard(
     )
   }
   var pendingAutoSwitchRelay by remember(profile.autoSwitchRelay) { mutableStateOf(profile.autoSwitchRelay) }
-  var pendingAggressivePunch by remember(profile.aggressivePunch) { mutableStateOf(profile.aggressivePunch) }
+  var pendingAggressivePunch by remember(profile.punchStrength) {
+    mutableStateOf(profile.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE)
+  }
   var sessionRelayPool by remember(profile.id) {
     mutableStateOf(
       ProfileRepository(panelContext).peekCachedRelayPoolState()?.entries.orEmpty(),
@@ -1771,6 +1774,24 @@ internal fun RemoteSessionControlPanelCard(
 
               ControlPanelPage.SECURITY -> {
                 SheetSection(title = "隐私与锁屏") {
+                  val deviceLabel = profile.name.ifBlank { profile.tunnelRoom.ifBlank { profile.host } }
+                  SheetSwitch(
+                    title = "连接前验证",
+                    subtitle = "新建连接（远控、终端、双向文件传输、独立端口映射）前验证指纹或锁屏密码",
+                    checked = profile.requireAuthBeforeConnect,
+                    onCheckedChange = { targetEnabled ->
+                      if (targetEnabled != profile.requireAuthBeforeConnect) {
+                        DeviceConnectAuthGate.toggleRequireAuthWithPrompt(
+                          context = panelContext,
+                          targetEnabled = targetEnabled,
+                          deviceLabel = deviceLabel,
+                        ) { nextEnabled ->
+                          onApplySettings(profile.copy(requireAuthBeforeConnect = nextEnabled), false)
+                        }
+                      }
+                    },
+                  )
+                  SheetSeparator()
                   if (profile.isAndroidHost) {
                     Text(
                       text = "Android 被控端的远程操控开关与指点模式权限由被控端设备在「本机被控服务」页面统一配置；您仍可通过快捷面板的「仅观看」暂停发送触控输入。",
@@ -2024,15 +2045,6 @@ internal fun RemoteSessionControlPanelCard(
                             onCheckedChange = { enabled ->
                               pendingAutoSwitchRelay = enabled
                               onApplySettings(profile.copy(autoSwitchRelay = enabled), false)
-                            },
-                          )
-                          SheetSwitch(
-                            title = "自动切换强力P2P打洞",
-                            subtitle = "常规直连失败后自动探测 NAT 并升级穿透；中继下在后台温和尝试升级直连",
-                            checked = pendingAggressivePunch,
-                            onCheckedChange = { enabled ->
-                              pendingAggressivePunch = enabled
-                              onApplySettings(profile.copy(aggressivePunch = enabled), false)
                             },
                           )
                         }
@@ -2469,7 +2481,7 @@ internal fun RemoteSessionControlPanelCard(
                 pendingVideoEncoder = normalizeVideoEncoderPreference(profile.videoEncoder)
                 pendingTransportMode = profile.transportMode
                 pendingAutoSwitchRelay = profile.autoSwitchRelay
-                pendingAggressivePunch = profile.aggressivePunch
+                pendingAggressivePunch = profile.punchStrength != com.ldq.rdp.model.PunchStrength.GENTLE
                 val baseServer = profile.tunnelServer.ifBlank { profile.relayServers.joinToString(",") { it.addr } }
                 pendingRelayPoolIds = matchRelayPoolIdsForProfile(profile, sessionRelayPool)
                 pendingTunnelServer = if (profile.transportMode != TransportMode.DIRECT_TCP && profile.tunnelToken.isBlank()) {

@@ -22,6 +22,10 @@ struct HudCallbacks {
   std::function<void()> onSendCtrlAltDel;
   std::function<void()> onSendWinKey;
   std::function<void(uint8_t)> onSendSpecialAction;
+  std::function<void(bool enabled)> onToggleAndroidBottomNav;
+  std::function<stream::AspectFitRect()> onGetVideoFitRect;
+  std::function<void(const uint8_t* bgra, int w, int h, bool repaint)> onUpdateBottomNavSurface;
+  std::function<void(int phase, int downXPx, int downYPx, int curXPx, int curYPx)> onBottomNavSwipeEvent;
   std::function<void()> onSyncClipboard;
   std::function<void()> onReconnectSession;
   std::function<void(int width, int height, int scalePercent)> onApplyDisplay;
@@ -35,6 +39,7 @@ struct HudCallbacks {
   std::function<void(const std::vector<PortForwardRule>& rules)> onApplyPortForwards;
   std::function<void(bool enabled)> onToggleIntercept;
   std::function<void(bool enabled)> onToggleMuteWhenUnfocused;
+  std::function<void(bool enabled)> onToggleRequireAuth;
   std::function<void()> onResumeTempIntercept;
   std::function<void()> onRetryReconnect;
   std::function<void()> onDisconnect;
@@ -93,7 +98,7 @@ class HudOverlay {
   int heroScrollXForTest() const { return heroScrollX_; }
   int heroMaxScrollXForTest() const { return heroMaxScrollX_; }
   void setActiveTab(int tab) {
-    activeTab_ = (tab >= 0 && tab <= 5) ? tab : 0;
+    activeTab_ = (tab >= 0 && tab <= 6) ? tab : 0;
     panelScrollY_ = 0;
     heroScrollX_ = 0;
     hoverPanelIdx_ = -1;
@@ -222,6 +227,15 @@ class HudOverlay {
     callbacks_.onSendSpecialAction(stream::SPECIAL_ANDROID_SWITCH_IME);
     return true;
   }
+  bool isBottomNavVisible() const { return shouldShowBottomNavBar(); }
+  bool clickBottomNavForTest(int tabIndex) {
+    if (!shouldShowBottomNavBar() || isViewOnly_ || !callbacks_.onSendSpecialAction) return false;
+    callbacks_.onSendSpecialAction(hud_fmt::androidBottomNavActionForTab(tabIndex));
+    return true;
+  }
+  void prepareBottomNavForSize(int width, int height, bool repaint = false);
+  void clearBottomNavSurface(bool repaint = false);
+  bool handleBottomNavMouseMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT& outLres);
   HWND netHudWindow() const { return netHudHwnd_; }
   HWND imePillWindow() const { return imePillHwnd_; }
   HWND capsuleWindow() const { return capsuleHwnd_; }
@@ -271,6 +285,7 @@ class HudOverlay {
       SEND_SPECIAL_ACTION,
       TOGGLE_ANDROID_KEEP_UNLOCKED,
       TOGGLE_ANDROID_DIM_SCREEN,
+      TOGGLE_ANDROID_BOTTOM_NAV,
       SYNC_CLIPBOARD,
       RECONNECT_SESSION,
       DISCONNECT,
@@ -290,13 +305,15 @@ class HudOverlay {
       TOGGLE_STREAM_AUDIO,
       TOGGLE_MUTE_WHEN_UNFOCUSED,
       TOGGLE_STREAM_LOCK,
+      TOGGLE_REQUIRE_AUTH,
       TOGGLE_STREAM_BLOCK_INPUT,
       SWITCH_ROUTE,
       TOGGLE_PROTOCOL_CONFIG_SECTION,
       SET_DRAFT_PROTOCOL,
       SET_DRAFT_TRANSPORT,
       TOGGLE_AUTO_SWITCH_RELAY,
-      TOGGLE_AGGRESSIVE_PUNCH,
+      SET_IDLE_PREWARM_MODE,
+      SET_PUNCH_STRENGTH,
       TOGGLE_RELAY_POOL_NODE,
       EDIT_NETWORK_TEXT_PARAMS,
       RESET_NETWORK_DRAFT,
@@ -395,12 +412,17 @@ class HudOverlay {
   void renderRightOrbButton(HWND targetHwnd, int winX, int winY, int sz, int iconId, bool hovered);
   void renderCapsule(int winX, int winY);
   void renderImeSwitchButton(int winX, int winY);
+  void syncBottomNavSurface(bool repaint = true);
+  bool queryBottomNavClientRect(RECT& outRc) const;
   void renderPanel(int winX, int winY, int anchorLocalX, int anchorLocalY);
   void renderWaitModal(int winX, int winY);
   void renderFloatingOverlay(int winX, int winY);
   bool shouldShowImeSwitchButton() const {
     return cfg_.isAndroidHost() && remoteImeShown_ && isConnected_ &&
            !isViewOnly_ && !panelOpen_ && !isFloating_ && !isWaitModalVisible();
+  }
+  bool shouldShowBottomNavBar() const {
+    return cfg_.isAndroidHost() && androidBottomNav_ && !isFloating_ && !isWaitModalVisible();
   }
   void updateRightRailDragDeltaY(int dy);
   bool ensureD2DResources();
@@ -412,6 +434,7 @@ class HudOverlay {
   void repositionImePill();
   void repositionCapsule();
   void repositionImeSwitchButton();
+  void repositionBottomNavBar();
   void repositionPanel();
   void repositionWaitModal();
   void repositionFloatingOverlay();
@@ -483,6 +506,7 @@ class HudOverlay {
   bool isViewOnly_ = false;
   bool androidKeepUnlocked_ = false;
   bool androidDimScreen_ = false;
+  bool androidBottomNav_ = false;
   bool isInterceptActive_ = false;
   bool isTempSuspended_ = false;
   bool isAdaptingResolution_ = false;
@@ -527,6 +551,18 @@ class HudOverlay {
   bool draggingImeSwitch_ = false;
   bool imeSwitchMoved_ = false;
   POINT imeSwitchDragStartScreen_{};
+  int hoverBottomNavIdx_ = -1;
+  int pressedBottomNavIdx_ = -1;
+  bool bottomNavDragging_ = false;
+  bool bottomNavCancelledClick_ = false;
+  bool bottomNavHandedOff_ = false;
+  POINT bottomNavDownPt_{};
+  int lastBottomNavW_ = 0;
+  int lastBottomNavH_ = 0;
+  bool lastBottomNavLight_ = false;
+  bool lastBottomNavViewOnly_ = false;
+  int lastBottomNavHover_ = -1;
+  int lastBottomNavPress_ = -1;
 
   std::string statusNotice_;
   double streamFpsNow_ = 0.0;

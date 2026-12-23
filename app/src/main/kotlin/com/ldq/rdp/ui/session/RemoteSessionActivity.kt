@@ -28,7 +28,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -277,7 +277,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class RemoteSessionActivity : ComponentActivity() {
+class RemoteSessionActivity : FragmentActivity() {
   private lateinit var session: RemoteSessionCoordinator.ActiveSession
   private val engine: SwitchableRdpEngine
     get() = session.engine
@@ -395,6 +395,12 @@ class RemoteSessionActivity : ComponentActivity() {
         }
       }
     }
+
+    override fun releasePointerCaptureForDemote() {
+      runOnUiThread {
+        surfaceView?.releasePointerCaptureForTransition("demote")
+      }
+    }
   }
 
   private fun setActiveKeyboardMode(mode: ActiveScreenKeyboardMode) {
@@ -446,6 +452,26 @@ class RemoteSessionActivity : ComponentActivity() {
 
   private fun isRemoteKeyboardBlockedByUi(): Boolean =
     localTextInputFocused || engine.pendingCertPrompt.value != null || isEffectiveViewOnly()
+
+  private fun attachInputBridge(forceAttach: Boolean = true) {
+    if (!::session.isInitialized || !::profile.isInitialized) return
+    RdpInputSessionBridge.setAccessibilityServiceRunning(RdpAccessibilityService.isServiceEnabled(this))
+    multiControlEnabledState.value = RdpAccessibilityService.isSamsungMultiControlEnabled(this)
+    if (forceAttach || !RdpInputSessionBridge.isEngineAttached(engine)) {
+      RdpInputSessionBridge.attachSession(
+        engine = engine,
+        interceptKeys = profile.interceptSystemKeys,
+        isWindowFocused = { hasWindowFocus() && !isRemoteKeyboardBlockedByUi() },
+        onEmergencyRelease = {
+          runOnUiThread {
+            surfaceView?.releasePointerCaptureByUser("emergency_shortcut")
+          }
+        },
+      )
+      RdpInputSessionBridge.setViewOnlyMode(isEffectiveViewOnly())
+    }
+    RdpInputSessionBridge.updateWindowFocusForEngine(engine, hasWindowFocus())
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -574,18 +600,7 @@ class RemoteSessionActivity : ComponentActivity() {
     configureImmersiveFullscreen()
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-    RdpInputSessionBridge.setAccessibilityServiceRunning(RdpAccessibilityService.isServiceEnabled(this))
-    multiControlEnabledState.value = RdpAccessibilityService.isSamsungMultiControlEnabled(this)
-    RdpInputSessionBridge.attachSession(
-      engine = engine,
-      interceptKeys = profile.interceptSystemKeys,
-      isWindowFocused = { hasWindowFocus() && !isRemoteKeyboardBlockedByUi() },
-      onEmergencyRelease = {
-        runOnUiThread {
-          surfaceView?.releasePointerCaptureByUser("emergency_shortcut")
-        }
-      },
-    )
+    attachInputBridge(forceAttach = true)
     installSurfaceFrameRenderedListener()
     if (BuildConfig.DEBUG) {
       val receiver = object : BroadcastReceiver() {
@@ -1375,15 +1390,20 @@ class RemoteSessionActivity : ComponentActivity() {
         sessionEndedOrError = sessionEndedOrError,
       )
     ) {
-      if (session.isFloatingFlow.value) {
+      val cleanRequestedSessionId = requestedSessionId?.takeIf { it.isNotBlank() }
+      val cleanRequestedProfileId = requestedProfileId?.takeIf { it.isNotBlank() }
+      val switchingToDifferentSession =
+        (cleanRequestedSessionId != null && cleanRequestedSessionId != session.sessionId) ||
+          (cleanRequestedSessionId == null && cleanRequestedProfileId != null && cleanRequestedProfileId != profile.id)
+      if (!switchingToDifferentSession && session.isFloatingFlow.value) {
         RemoteSessionCoordinator.exitFloatingOverlayToFullscreen(applicationContext, session.sessionId)
-      } else if (!extendUiState.value.enabled) {
-        val nextKey = requestedSessionId?.takeIf { it.isNotBlank() }
-          ?: requestedProfileId?.takeIf { it.isNotBlank() }
-        if (nextKey != null && nextKey != session.sessionId) {
-          RemoteSessionCoordinator.demoteFullscreenSessionToFloating(applicationContext, keepFullscreenSessionId = null)
-        }
+      } else if (switchingToDifferentSession && !extendUiState.value.enabled) {
+        RemoteSessionCoordinator.demoteFullscreenSessionToFloating(
+          applicationContext,
+          keepFullscreenSessionId = cleanRequestedSessionId,
+        )
       }
+      surfaceView?.releasePointerCaptureForTransition("new_intent_recreate")
       recreate()
       return
     }
@@ -1407,15 +1427,14 @@ class RemoteSessionActivity : ComponentActivity() {
     } else {
       engine.setForeground(true)
       RemoteSessionCoordinator.demoteFullscreenSessionToFloating(applicationContext, keepFullscreenSessionId = session.sessionId)
+      attachInputBridge(forceAttach = true)
     }
-    RdpInputSessionBridge.setAccessibilityServiceRunning(RdpAccessibilityService.isServiceEnabled(this))
-    multiControlEnabledState.value = RdpAccessibilityService.isSamsungMultiControlEnabled(this)
     if (RemoteSessionCoordinator.hasPendingFullscreenBridge()) {
       pendingBridgeDismiss = true
       scheduleDismissFullscreenBridgeIfFocused()
     }
     if (hasWindowFocus()) {
-      RdpInputSessionBridge.updateWindowFocus(true)
+      RdpInputSessionBridge.updateWindowFocusForEngine(engine, true)
       RemoteSessionCoordinator.onFullscreenSessionFocused(session.sessionId, hasFocus = true)
     }
   }
@@ -1449,12 +1468,13 @@ class RemoteSessionActivity : ComponentActivity() {
     mainHandler.removeCallbacks(bridgeDismissRunnable)
     RemoteSessionCoordinator.dismissFullscreenTransitionBridge()
     if (::session.isInitialized) {
+      surfaceView?.releasePointerCaptureForTransition("pause")
       accessoryKeyController.releaseAll()
       pcKeyboardController.releaseAll()
       if (!session.isFloatingFlow.value) {
         engine.setForeground(false)
       }
-      RdpInputSessionBridge.updateWindowFocus(false)
+      RdpInputSessionBridge.updateWindowFocusForEngine(engine, false)
       RemoteSessionCoordinator.onFullscreenSessionFocused(session.sessionId, hasFocus = false)
     }
     super.onPause()
@@ -1466,13 +1486,22 @@ class RemoteSessionActivity : ComponentActivity() {
     if (!hasFocus) {
       accessoryKeyController.releaseAll()
       pcKeyboardController.releaseAll()
+      RdpInputSessionBridge.updateWindowFocusForEngine(engine, false)
+    } else if (!session.isFloatingFlow.value) {
+      attachInputBridge(forceAttach = false)
     }
-    RdpInputSessionBridge.updateWindowFocus(hasFocus)
     RemoteSessionCoordinator.onFullscreenSessionFocused(session.sessionId, hasFocus = hasFocus)
     if (hasFocus) {
       scheduleDismissFullscreenBridgeIfFocused()
       configureImmersiveFullscreen()
       engine.syncClipboardToRemote()
+      if (!isAnySoftKeyboardActive && !isRemoteKeyboardBlockedByUi()) {
+        surfaceView?.post {
+          if (!isAnySoftKeyboardActive && !isRemoteKeyboardBlockedByUi()) {
+            surfaceView?.requestFocus()
+          }
+        }
+      }
       if (!extendUiState.value.enabled &&
         !isEffectiveViewOnly() &&
         profile.usePointerCapture &&
@@ -1534,6 +1563,7 @@ class RemoteSessionActivity : ComponentActivity() {
     }
     debugNetemReceiver = null
     if (::session.isInitialized) {
+      surfaceView?.releasePointerCaptureForTransition("destroy")
       accessoryKeyController.releaseAll()
       pcKeyboardController.releaseAll()
       engine.setSurfaceFrameRenderedListener(null)
@@ -1679,6 +1709,14 @@ class RemoteSessionActivity : ComponentActivity() {
     if (validSv != null) {
       engine.attachSurface(validSv.holder.surface, validSv.width, validSv.height)
       RemoteSessionCoordinator.completeFloatingOverlayHandoff(session.sessionId)
+    }
+    attachInputBridge(forceAttach = true)
+    if (!isAnySoftKeyboardActive && !isRemoteKeyboardBlockedByUi()) {
+      surfaceView?.post {
+        if (!isAnySoftKeyboardActive && !isRemoteKeyboardBlockedByUi()) {
+          surfaceView?.requestFocus()
+        }
+      }
     }
     if (RemoteSessionCoordinator.hasPendingFullscreenBridge()) {
       pendingBridgeDismiss = true
@@ -1845,6 +1883,9 @@ class RemoteSessionActivity : ComponentActivity() {
     cursorSuppressedByDirectTouchState.value = suppressedCursor
     cursorOverlayView?.setSuppressedByDirectTouch(suppressedCursor)
     RdpInputSessionBridge.setInterceptSystemKeys(mergedUpdated.interceptSystemKeys)
+    if (!session.isFloatingFlow.value) {
+      attachInputBridge(forceAttach = false)
+    }
     RemoteSessionCoordinator.updateProfile(session.sessionId, mergedUpdated)
     profilePersistExecutor.execute {
       runCatching { profileRepository.upsertProfile(mergedUpdated) }
@@ -4355,6 +4396,61 @@ internal fun resolveAnchoredControlPanelOffsetPx(
   return x to y
 }
 
+@Composable
+internal fun AnchoredControlPanelBox(
+  anchorXFraction: Float,
+  anchorYFraction: Float,
+  revealProgress: Float = 1f,
+  isClosing: Boolean = false,
+  content: @Composable (panelWidth: Dp, panelMaxHeight: Dp) -> Unit,
+) {
+  val density = LocalDensity.current
+  val marginPx = with(density) { 10.dp.roundToPx() }
+  val dockTransform = resolveControlPanelDockTransform(revealProgress, closing = isClosing)
+  val pivotX = anchorXFraction.coerceIn(0.04f, 0.96f)
+  val pivotY = anchorYFraction.coerceIn(0.04f, 0.96f)
+  BoxWithConstraints(
+    modifier = Modifier
+      .fillMaxSize()
+      .safeDrawingPadding(),
+  ) {
+    val panelWidth = if (maxWidth >= 520.dp) {
+      (maxWidth - 36.dp).coerceIn(300.dp, 356.dp)
+    } else {
+      (maxWidth - 52.dp).coerceIn(264.dp, 320.dp)
+    }
+    val panelMaxHeight = (maxHeight - 20.dp).coerceIn(280.dp, 640.dp)
+    Layout(
+      modifier = Modifier.fillMaxSize(),
+      content = { content(panelWidth, panelMaxHeight) },
+    ) { measurables, constraints ->
+      val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+      val placeable = measurables.firstOrNull()?.measure(childConstraints)
+      val w = constraints.maxWidth
+      val h = constraints.maxHeight
+      layout(w, h) {
+        if (placeable != null) {
+          val (x, y) = resolveAnchoredControlPanelOffsetPx(
+            containerWidthPx = w,
+            containerHeightPx = h,
+            panelWidthPx = placeable.width,
+            panelHeightPx = placeable.height,
+            marginPx = marginPx,
+            anchorXFraction = anchorXFraction,
+            anchorYFraction = anchorYFraction,
+          )
+          placeable.placeRelativeWithLayer(x, y) {
+            transformOrigin = TransformOrigin(pivotFractionX = pivotX, pivotFractionY = pivotY)
+            scaleX = dockTransform.scaleX
+            scaleY = dockTransform.scaleY
+            alpha = dockTransform.alpha
+          }
+        }
+      }
+    }
+  }
+}
+
 internal fun resolveFloatingBottomInsetPx(
   baseBottomInsetPx: Int,
   imeBottomPx: Int,
@@ -4578,7 +4674,7 @@ private class TouchpadMouseOverlayTouchView(
 }
 
 @Composable
-private fun TouchpadMouseButtonsOverlay(
+internal fun TouchpadMouseButtonsOverlay(
   overlayRegistry: OverlayBoundsRegistry,
   onSendMouseButton: (RdpMouseButton, Boolean) -> Unit,
   onSetExternalPrimaryButtonHeld: (Boolean) -> Unit,
@@ -4589,6 +4685,7 @@ private fun TouchpadMouseButtonsOverlay(
     List<VirtualTouchpadController.TouchPoint>,
   ) -> Unit,
   surfaceViewWindowOffsetProvider: () -> Pair<Float, Float>,
+  prefsKeyPrefix: String = "floating_mouse",
 ) {
   val context = LocalContext.current
   val density = LocalDensity.current.density
@@ -4597,17 +4694,22 @@ private fun TouchpadMouseButtonsOverlay(
     context.getSharedPreferences("ldq_ui_prefs", Context.MODE_PRIVATE)
   }
 
+  val leftXPrefKey = "${prefsKeyPrefix}_left_btn_x_fraction"
+  val leftYPrefKey = "${prefsKeyPrefix}_left_btn_y_fraction"
+  val rightXPrefKey = "${prefsKeyPrefix}_right_btn_x_fraction"
+  val rightYPrefKey = "${prefsKeyPrefix}_right_btn_y_fraction"
+
   var leftXFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat(KEY_MOUSE_LEFT_X_FRACTION, -1f).let { if (it in 0f..1f) it else -1f })
+    mutableFloatStateOf(uiPrefs.getFloat(leftXPrefKey, -1f).let { if (it in 0f..1f) it else -1f })
   }
   var leftYFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat(KEY_MOUSE_LEFT_Y_FRACTION, -1f).let { if (it in 0f..1f) it else -1f })
+    mutableFloatStateOf(uiPrefs.getFloat(leftYPrefKey, -1f).let { if (it in 0f..1f) it else -1f })
   }
   var rightXFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat(KEY_MOUSE_RIGHT_X_FRACTION, -1f).let { if (it in 0f..1f) it else -1f })
+    mutableFloatStateOf(uiPrefs.getFloat(rightXPrefKey, -1f).let { if (it in 0f..1f) it else -1f })
   }
   var rightYFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat(KEY_MOUSE_RIGHT_Y_FRACTION, -1f).let { if (it in 0f..1f) it else -1f })
+    mutableFloatStateOf(uiPrefs.getFloat(rightYPrefKey, -1f).let { if (it in 0f..1f) it else -1f })
   }
   var activeDragButton by remember { mutableStateOf<TouchpadMouseButtonRouter.ButtonId?>(null) }
   var anchorButton by remember { mutableStateOf(TouchpadMouseButtonRouter.ButtonId.LEFT) }
@@ -4835,10 +4937,10 @@ private fun TouchpadMouseButtonsOverlay(
         }
         if (leftXFraction in 0f..1f && leftYFraction in 0f..1f && rightXFraction in 0f..1f && rightYFraction in 0f..1f) {
           uiPrefs.edit()
-            .putFloat(KEY_MOUSE_LEFT_X_FRACTION, leftXFraction)
-            .putFloat(KEY_MOUSE_LEFT_Y_FRACTION, leftYFraction)
-            .putFloat(KEY_MOUSE_RIGHT_X_FRACTION, rightXFraction)
-            .putFloat(KEY_MOUSE_RIGHT_Y_FRACTION, rightYFraction)
+            .putFloat(leftXPrefKey, leftXFraction)
+            .putFloat(leftYPrefKey, leftYFraction)
+            .putFloat(rightXPrefKey, rightXFraction)
+            .putFloat(rightYPrefKey, rightYFraction)
             .apply()
         }
       }
@@ -4994,7 +5096,7 @@ private data class Tuple4<A, B, C, D>(
 )
 
 @Composable
-private fun DraggableSessionFloatingButtons(
+internal fun DraggableSessionFloatingButtons(
   isConnected: Boolean,
   keyboardActive: Boolean,
   viewOnly: Boolean,
@@ -5004,6 +5106,8 @@ private fun DraggableSessionFloatingButtons(
   overlayRegistry: OverlayBoundsRegistry,
   onOpenPanel: (anchorXFraction: Float, anchorYFraction: Float) -> Unit,
   onToggleKeyboard: () -> Unit,
+  prefsKeyPrefix: String = "floating",
+  topSafeMarginPx: Int = 0,
 ) {
   val context = LocalContext.current
   val uiPrefs = remember(context) {
@@ -5016,17 +5120,22 @@ private fun DraggableSessionFloatingButtons(
   val overlayWarningColor = Color(0xFFF59E0B)
   val overlaySuccessColor = Color(0xFF34C759)
 
+  val controlXKey = "${prefsKeyPrefix}_control_btn_x_fraction"
+  val controlYKey = "${prefsKeyPrefix}_control_btn_y_fraction"
+  val keyboardXKey = "${prefsKeyPrefix}_keyboard_btn_x_fraction"
+  val keyboardYKey = "${prefsKeyPrefix}_keyboard_btn_y_fraction"
+
   var controlXFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat("floating_control_btn_x_fraction", 1.0f).coerceIn(0f, 1f))
+    mutableFloatStateOf(uiPrefs.getFloat(controlXKey, 1.0f).coerceIn(0f, 1f))
   }
   var controlYFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat("floating_control_btn_y_fraction", 0.38f).coerceIn(0f, 1f))
+    mutableFloatStateOf(uiPrefs.getFloat(controlYKey, 0.38f).coerceIn(0f, 1f))
   }
   var keyboardXFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat("floating_keyboard_btn_x_fraction", 1.0f).coerceIn(0f, 1f))
+    mutableFloatStateOf(uiPrefs.getFloat(keyboardXKey, 1.0f).coerceIn(0f, 1f))
   }
   var keyboardYFraction by remember {
-    mutableFloatStateOf(uiPrefs.getFloat("floating_keyboard_btn_y_fraction", 0.58f).coerceIn(0f, 1f))
+    mutableFloatStateOf(uiPrefs.getFloat(keyboardYKey, 0.58f).coerceIn(0f, 1f))
   }
   var activeDragButton by remember { mutableStateOf<FloatingSessionButton?>(null) }
   var anchorButton by remember { mutableStateOf(FloatingSessionButton.CONTROL) }
@@ -5049,7 +5158,10 @@ private fun DraggableSessionFloatingButtons(
     modifier = Modifier
       .fillMaxSize()
       .windowInsetsPadding(topAndHorizontalInsets)
-      .padding(bottom = with(insetDensity) { effectiveBottomInsetPx.toDp() }),
+      .padding(
+        top = with(insetDensity) { topSafeMarginPx.coerceAtLeast(0).toDp() },
+        bottom = with(insetDensity) { effectiveBottomInsetPx.toDp() },
+      ),
   ) {
     val density = LocalDensity.current
     val containerWidthPx = with(density) { maxWidth.toPx() }
@@ -5117,12 +5229,12 @@ private fun DraggableSessionFloatingButtons(
         activeDragButton = null
       }
       val editor = uiPrefs.edit()
-        .putFloat("floating_control_btn_x_fraction", controlXFraction)
-        .putFloat("floating_control_btn_y_fraction", controlYFraction)
+        .putFloat(controlXKey, controlXFraction)
+        .putFloat(controlYKey, controlYFraction)
       if (!viewOnly) {
         editor
-          .putFloat("floating_keyboard_btn_x_fraction", keyboardXFraction)
-          .putFloat("floating_keyboard_btn_y_fraction", keyboardYFraction)
+          .putFloat(keyboardXKey, keyboardXFraction)
+          .putFloat(keyboardYKey, keyboardYFraction)
       }
       editor.apply()
     }
@@ -5554,7 +5666,7 @@ private fun AndroidBottomNavBar(
 }
 
 @Composable
-private fun SoftKeyboardAccessoryBar(
+internal fun SoftKeyboardAccessoryBar(
   modifier: Modifier = Modifier,
   heldModifiers: SoftKeyboardHeldModifiers,
   isMacOsHost: Boolean = false,
@@ -6029,7 +6141,7 @@ private fun PortForwardRuleDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CustomShortcutEditorDialog(
+internal fun CustomShortcutEditorDialog(
   selectedItems: List<CustomShortcutItem>,
   isMacOsHost: Boolean = false,
   onUpdateSelected: (List<CustomShortcutItem>) -> Unit,
@@ -6345,12 +6457,14 @@ internal fun touchpadGestureGuideGroups(
 }
 
 @Composable
-private fun TouchpadGestureGuideDialog(
+internal fun TouchpadGestureGuideDialog(
   isMacOsHost: Boolean = false,
   isWindowsNativeTouchMode: Boolean = false,
   supportsWindowsNativePinch: Boolean = false,
   threeFingerDragEnabled: Boolean = false,
   windowsNativeTouchGesturesEnabled: Boolean = true,
+  customTitle: String? = null,
+  customGroups: List<TouchpadGestureGuideGroup>? = null,
   onDismiss: () -> Unit,
 ) {
   val groups = remember(
@@ -6359,8 +6473,9 @@ private fun TouchpadGestureGuideDialog(
     supportsWindowsNativePinch,
     threeFingerDragEnabled,
     windowsNativeTouchGesturesEnabled,
+    customGroups,
   ) {
-    touchpadGestureGuideGroups(
+    customGroups ?: touchpadGestureGuideGroups(
       isMacOsHost = isMacOsHost,
       isWindowsNativeTouchMode = isWindowsNativeTouchMode,
       supportsWindowsNativePinch = supportsWindowsNativePinch,
@@ -6391,7 +6506,7 @@ private fun TouchpadGestureGuideDialog(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = if (isWindowsNativeTouchMode) "Windows 原生触屏手势指南" else "全屏触控板手势操作指南",
+            text = customTitle ?: if (isWindowsNativeTouchMode) "Windows 原生触屏手势指南" else "全屏触控板手势操作指南",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary,
@@ -6730,7 +6845,7 @@ internal fun Modifier.registerBlockingOverlay(
 
 internal const val SESSION_BACK_CONFIRM_WINDOW_MS = 2200L
 internal const val SESSION_BACK_TO_HOME_HINT_TEXT = "再次返回时将回到首页"
-private const val RELEASED_POINTER_PROMPT_DELAY_MS = 450L
+internal const val RELEASED_POINTER_PROMPT_DELAY_MS = 450L
 
 internal enum class RemoteSessionBackDecision {
   CLOSE_TOOLBAR,

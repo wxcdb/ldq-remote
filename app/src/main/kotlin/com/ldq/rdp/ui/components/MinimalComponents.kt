@@ -618,8 +618,10 @@ enum class MinimalGlyph {
   NAV_INPUT,
   NAV_SECURITY,
   NAV_NETWORK,
+  NAV_TERMINAL,
   NAV_FILES,
   NAV_PORT_FORWARD,
+  NAV_P2P,
   NAV_MORE,
   CONTROLLED,
   OS_ANDROID,
@@ -652,8 +654,10 @@ fun MinimalVectorIcon(
     MinimalGlyph.NAV_INPUT -> R.drawable.ic_nav_input
     MinimalGlyph.NAV_SECURITY -> R.drawable.ic_nav_security
     MinimalGlyph.NAV_NETWORK -> R.drawable.ic_nav_network
+    MinimalGlyph.NAV_TERMINAL -> R.drawable.ic_nav_terminal
     MinimalGlyph.NAV_FILES -> R.drawable.ic_nav_files
     MinimalGlyph.NAV_PORT_FORWARD -> R.drawable.ic_nav_port_forward
+    MinimalGlyph.NAV_P2P -> R.drawable.ic_nav_p2p
     MinimalGlyph.NAV_MORE -> R.drawable.ic_nav_more
     MinimalGlyph.CONTROLLED -> R.drawable.ic_controlled
     MinimalGlyph.OS_ANDROID -> R.drawable.ic_os_android
@@ -682,7 +686,7 @@ fun MinimalVectorIcon(
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
-    val strokePx = (minOf(w, h) * 0.095f).coerceAtLeast(2.2f)
+    val strokePx = (minOf(w, h) * 0.078f).coerceAtLeast(1.2f.dp.toPx())
     val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
     when (glyph) {

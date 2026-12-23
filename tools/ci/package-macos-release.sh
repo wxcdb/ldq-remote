@@ -85,6 +85,9 @@ APP_DIR="${APP_STAGE}/LDQ远程.app"
 MACOS_DIR="${APP_DIR}/Contents/MacOS"
 HELPERS_DIR="${APP_DIR}/Contents/Helpers"
 RES_DIR="${APP_DIR}/Contents/Resources"
+TERM_APP_DIR="${HELPERS_DIR}/LDQ远程终端.app"
+TERM_APP_MACOS_DIR="${TERM_APP_DIR}/Contents/MacOS"
+TERM_APP_RES_DIR="${TERM_APP_DIR}/Contents/Resources"
 mkdir -p "$MACOS_DIR" "$HELPERS_DIR" "$RES_DIR/zh_CN.lproj" "$RES_DIR/en.lproj" "$OUT_DIR"
 
 VERSION_TAG="v${CLEAN_SEMVER}"
@@ -97,20 +100,36 @@ if [[ -n "$PREBUILT_BIN_DIR" ]]; then
   if [[ -f "${PREBUILT_BIN_DIR}/ldq-remote-viewer" ]]; then
     cp "${PREBUILT_BIN_DIR}/ldq-remote-viewer" "${HELPERS_DIR}/ldq-remote-viewer"
   fi
+  if [[ -f "${PREBUILT_BIN_DIR}/ldq-term-viewer" ]]; then
+    mkdir -p "$TERM_APP_MACOS_DIR"
+    cp "${PREBUILT_BIN_DIR}/ldq-term-viewer" "${TERM_APP_MACOS_DIR}/ldq-term-viewer"
+  fi
+  if [[ -f "${PREBUILT_BIN_DIR}/ldq-term-host" ]]; then
+    cp "${PREBUILT_BIN_DIR}/ldq-term-host" "${HELPERS_DIR}/ldq-term-host"
+  fi
 else
-  echo "[pkg] Building ldq-remote-service (darwin/${GO_ARCH} ${VERSION_TAG})..."
+  echo "[pkg] Building ldq-remote-service & ldq-term-host (darwin/${GO_ARCH} ${VERSION_TAG})..."
   (
     cd "${REPO_ROOT}/tools/ldq-remote-service"
     CGO_ENABLED=0 GOOS=darwin GOARCH="$GO_ARCH" go build -ldflags="$GO_LDFLAGS" -o "${MACOS_DIR}/ldq-remote-service" ./cmd/ldq-remote-service
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$GO_ARCH" go build -ldflags="-s -w -X main.daemonVersion=${VERSION_TAG}" -o "${HELPERS_DIR}/ldq-term-host" ./cmd/ldq-term-host
   )
 
-  echo "[pkg] Building ldq-remote-streamer & ldq-remote-viewer (darwin/${SWIFT_ARCH})..."
+  echo "[pkg] Building ldq-remote-streamer, ldq-remote-viewer & ldq-term-viewer (darwin/${SWIFT_ARCH})..."
   (
     cd "${REPO_ROOT}/tools/ldq-remote-streamer-macos"
-    swift build -c release --arch "$SWIFT_ARCH"
-    BIN_DIR="$(swift build -c release --arch "$SWIFT_ARCH" --show-bin-path)"
+    # Swift 6.4's default swiftbuild engine stamps LC_BUILD_VERSION sdk = minos (13.0),
+    # causing macOS 26/27 to apply legacy 28pt/12pt titlebar metrics; native preserves host SDK.
+    SWIFT_BUILD_ARGS=()
+    if swift build --help 2>/dev/null | grep -q -- '--build-system'; then
+      SWIFT_BUILD_ARGS+=(--build-system native)
+    fi
+    swift build ${SWIFT_BUILD_ARGS[@]+"${SWIFT_BUILD_ARGS[@]}"} -c release --arch "$SWIFT_ARCH"
+    BIN_DIR="$(swift build ${SWIFT_BUILD_ARGS[@]+"${SWIFT_BUILD_ARGS[@]}"} -c release --arch "$SWIFT_ARCH" --show-bin-path)"
     cp "${BIN_DIR}/ldq-remote-streamer" "${HELPERS_DIR}/ldq-remote-streamer"
     cp "${BIN_DIR}/ldq-remote-viewer" "${HELPERS_DIR}/ldq-remote-viewer"
+    mkdir -p "$TERM_APP_MACOS_DIR"
+    cp "${BIN_DIR}/ldq-term-viewer" "${TERM_APP_MACOS_DIR}/ldq-term-viewer"
   )
 
   echo "[pkg] Building ldq-remote desktop app (darwin/${GO_ARCH} ${VERSION_TAG})..."
@@ -124,8 +143,37 @@ chmod +x "${MACOS_DIR}/ldq-remote" "${MACOS_DIR}/ldq-remote-service" "${HELPERS_
 if [[ -f "${HELPERS_DIR}/ldq-remote-viewer" ]]; then
   chmod +x "${HELPERS_DIR}/ldq-remote-viewer"
 fi
+if [[ -f "${TERM_APP_MACOS_DIR}/ldq-term-viewer" ]]; then
+  chmod +x "${TERM_APP_MACOS_DIR}/ldq-term-viewer"
+  mkdir -p "$TERM_APP_RES_DIR/zh_CN.lproj" "$TERM_APP_RES_DIR/en.lproj"
+  cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/TermViewerInfo.plist" "${TERM_APP_DIR}/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${CLEAN_SEMVER}" "${TERM_APP_DIR}/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${CLEAN_SEMVER}" "${TERM_APP_DIR}/Contents/Info.plist"
+  cat > "${TERM_APP_RES_DIR}/zh_CN.lproj/InfoPlist.strings" << 'EOF'
+CFBundleName = "LDQ远程终端";
+CFBundleDisplayName = "LDQ远程终端";
+EOF
+  cp "${TERM_APP_RES_DIR}/zh_CN.lproj/InfoPlist.strings" "${TERM_APP_RES_DIR}/en.lproj/InfoPlist.strings"
+  if [[ -f "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/termviewericon.icns" ]]; then
+    cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/termviewericon.icns" "${TERM_APP_RES_DIR}/termviewericon.icns"
+  fi
+  if [[ -d "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Sources/ldq-term-viewer/Resources/fonts" ]]; then
+    mkdir -p "${TERM_APP_RES_DIR}/fonts"
+    cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Sources/ldq-term-viewer/Resources/fonts/"* "${TERM_APP_RES_DIR}/fonts/"
+  fi
+fi
+if [[ -f "${HELPERS_DIR}/ldq-term-host" ]]; then
+  chmod +x "${HELPERS_DIR}/ldq-term-host"
+fi
 cp "${REPO_ROOT}/tools/ldq-remote/assets/appicon.icns" "${RES_DIR}/appicon.icns"
 cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/viewericon.icns" "${RES_DIR}/viewericon.icns"
+if [[ -f "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/termviewericon.icns" ]]; then
+  cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Support/termviewericon.icns" "${RES_DIR}/termviewericon.icns"
+fi
+if [[ -d "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Sources/ldq-term-viewer/Resources/fonts" ]]; then
+  mkdir -p "${RES_DIR}/fonts"
+  cp "${REPO_ROOT}/tools/ldq-remote-streamer-macos/Sources/ldq-term-viewer/Resources/fonts/"* "${RES_DIR}/fonts/"
+fi
 
 cat > "${RES_DIR}/zh_CN.lproj/InfoPlist.strings" << 'EOF'
 CFBundleName = "LDQ远程";
@@ -300,11 +348,13 @@ fi
 
 /usr/bin/pkill -TERM -x "ldq-remote" >/dev/null 2>&1 || true
 /usr/bin/pkill -TERM -x "ldq-remote-viewer" >/dev/null 2>&1 || true
+/usr/bin/pkill -TERM -x "ldq-term-viewer" >/dev/null 2>&1 || true
 /usr/bin/pkill -TERM -x "ldq-remote-streamer" >/dev/null 2>&1 || true
 /usr/bin/pkill -TERM -x "ldq-remote-service" >/dev/null 2>&1 || true
 /bin/sleep 0.5
 /usr/bin/pkill -KILL -x "ldq-remote" >/dev/null 2>&1 || true
 /usr/bin/pkill -KILL -x "ldq-remote-viewer" >/dev/null 2>&1 || true
+/usr/bin/pkill -KILL -x "ldq-term-viewer" >/dev/null 2>&1 || true
 /usr/bin/pkill -KILL -x "ldq-remote-streamer" >/dev/null 2>&1 || true
 /usr/bin/pkill -KILL -x "ldq-remote-service" >/dev/null 2>&1 || true
 
@@ -321,7 +371,13 @@ TARGET_APP="/Applications/LDQ远程.app"
 if [ -d "$TARGET_APP/Contents/Helpers" ]; then
   /bin/chmod +x "$TARGET_APP/Contents/Helpers/"* >/dev/null 2>&1 || true
 fi
+if [ -d "$TARGET_APP/Contents/Helpers/LDQ远程终端.app/Contents/MacOS" ]; then
+  /bin/chmod +x "$TARGET_APP/Contents/Helpers/LDQ远程终端.app/Contents/MacOS/"* >/dev/null 2>&1 || true
+fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" >/dev/null 2>&1 || true
+if [ -d "$TARGET_APP/Contents/Helpers/LDQ远程终端.app" ]; then
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP/Contents/Helpers/LDQ远程终端.app" >/dev/null 2>&1 || true
+fi
 
 if [ "${LDQ_PKG_FROM_SELF_UPDATER:-0}" = "1" ] || [ -f "/var/run/ldq-remote-self-updater.active" ]; then
   exit 0
@@ -397,7 +453,7 @@ if [ -n "$CONSOLE_UID" ]; then
     while /usr/libexec/PlistBuddy -c "Print :persistent-apps:${P_IDX}" "$DOCK_TMP" >/dev/null 2>&1; do
       PBID="$(/usr/libexec/PlistBuddy -c "Print :persistent-apps:${P_IDX}:tile-data:bundle-identifier" "$DOCK_TMP" 2>/dev/null || echo "")"
       PLBL="$(/usr/libexec/PlistBuddy -c "Print :persistent-apps:${P_IDX}:tile-data:file-label" "$DOCK_TMP" 2>/dev/null || echo "")"
-      if [ "$PBID" = "com.ldq.remote.desktop" ] || [ "$PLBL" = "LDQ远程" ]; then
+      if [ "$PBID" = "com.ldq.remote.desktop" ] || [ "$PLBL" = "LDQ远程" ] || [ "$PBID" = "com.ldq.remote.termviewer" ] || [ "$PLBL" = "LDQ远程终端" ] || [ "$PLBL" = "ldq-term-viewer" ]; then
         LDQ_PERSIST_MATCH=1
         break
       fi

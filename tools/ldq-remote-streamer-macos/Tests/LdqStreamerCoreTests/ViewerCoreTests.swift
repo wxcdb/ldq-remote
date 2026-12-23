@@ -1550,6 +1550,8 @@ final class ViewerCoreTests: XCTestCase {
           "transportMode":"P2P_FIRST",
           "autoSwitchRelay":false,
           "aggressivePunch":true,
+          "idlePrewarmMode":"full",
+          "punchStrength":"gentle",
           "tunnelRoom":"room-mac",
           "hasTunnelToken":true,
           "relayPoolIds":["rp-1"],
@@ -1562,6 +1564,8 @@ final class ViewerCoreTests: XCTestCase {
         let cfg = try JSONDecoder().decode(ViewerConfig.self, from: Data(initJSON.utf8))
         XCTAssertFalse(cfg.autoSwitchRelay)
         XCTAssertTrue(cfg.aggressivePunch)
+        XCTAssertEqual(cfg.idlePrewarmMode, "full")
+        XCTAssertEqual(cfg.punchStrength, "gentle")
         XCTAssertEqual(cfg.tunnelRoom, "room-mac")
         XCTAssertTrue(cfg.hasTunnelToken)
         XCTAssertEqual(cfg.relayPoolIds, ["rp-1"])
@@ -1569,7 +1573,7 @@ final class ViewerCoreTests: XCTestCase {
         XCTAssertEqual(cfg.relayPool[1].p2pOnly, true)
 
         // 2. Parse inbound stats message syncing network fields
-        let statsJSON = #"{"cmd":"stats","connected":true,"sessionProtocol":"DIRECT_STREAM","transportMode":"RELAY_ONLY","autoSwitchRelay":true,"aggressivePunch":false,"tunnelRoom":"room-next","hasTunnelToken":false,"relayPoolIds":["rp-2"]}"#
+        let statsJSON = #"{"cmd":"stats","connected":true,"sessionProtocol":"DIRECT_STREAM","transportMode":"RELAY_ONLY","autoSwitchRelay":true,"aggressivePunch":false,"idlePrewarmMode":"off","punchStrength":"gentle","tunnelRoom":"room-next","hasTunnelToken":false,"relayPoolIds":["rp-2"]}"#
         let msg = ViewerControlCodec.parseInboundJSONLine(statsJSON)
         guard case let .stats(tm, _, _) = msg else {
             return XCTFail("expected .stats")
@@ -1577,6 +1581,8 @@ final class ViewerCoreTests: XCTestCase {
         XCTAssertEqual(tm.transportMode, "RELAY_ONLY")
         XCTAssertEqual(tm.autoSwitchRelay, true)
         XCTAssertEqual(tm.aggressivePunch, false)
+        XCTAssertEqual(tm.idlePrewarmMode, "off")
+        XCTAssertEqual(tm.punchStrength, "gentle")
         XCTAssertEqual(tm.tunnelRoom, "room-next")
         XCTAssertEqual(tm.hasTunnelToken, false)
         XCTAssertEqual(tm.relayPoolIds, ["rp-2"])
@@ -1637,6 +1643,8 @@ final class ViewerCoreTests: XCTestCase {
             transportMode: "RELAY_ONLY",
             autoSwitchRelay: false,
             aggressivePunch: false,
+            idlePrewarmMode: "off",
+            punchStrength: "auto",
             relayPoolIds: ["rp-1", "rp-2"],
             tunnelRoom: "room-new"
         )
@@ -1644,6 +1652,8 @@ final class ViewerCoreTests: XCTestCase {
         XCTAssertEqual(jsonObj["cmd"] as? String, "apply_network_config")
         XCTAssertEqual(jsonObj["reconnectNow"] as? Bool, true)
         XCTAssertEqual(jsonObj["transportMode"] as? String, "RELAY_ONLY")
+        XCTAssertEqual(jsonObj["idlePrewarmMode"] as? String, "off")
+        XCTAssertEqual(jsonObj["punchStrength"] as? String, "auto")
         XCTAssertEqual(jsonObj["relayPoolIds"] as? [String], ["rp-1", "rp-2"])
         XCTAssertEqual(jsonObj["tunnelRoom"] as? String, "room-new")
 
@@ -2553,5 +2563,54 @@ final class ViewerCoreTests: XCTestCase {
         } else {
             XCTFail("Expected streamConfig message")
         }
+    }
+
+    func testAndroidBottomNavProtocolAndGeometry() {
+        let initJSON = Data("""
+        {"ctrlAddr":"127.0.0.1:5000","ctrlToken":"tok","hostOs":"android","sessionProtocol":"DIRECT_STREAM","androidBottomNav":true}
+        """.utf8)
+        let decoded = try? JSONDecoder().decode(ViewerConfig.self, from: initJSON)
+        XCTAssertEqual(decoded?.androidBottomNav, true)
+
+        var nonAndroid = ViewerConfig()
+        nonAndroid.hostOs = "windows"
+        nonAndroid.androidBottomNav = true
+        nonAndroid.applyInitDefaultsIfNeeded()
+        XCTAssertFalse(nonAndroid.androidBottomNav)
+
+        if case let .streamConfig(sc)? = ViewerControlCodec.parseInboundJSONLine(#"{"cmd":"stream_config","androidBottomNav":true}"#) {
+            XCTAssertEqual(sc.androidBottomNav, true)
+        } else {
+            XCTFail("Expected streamConfig message")
+        }
+
+        XCTAssertEqual(hudResolveAndroidBottomNavTabIndex(x: 10, barWidth: 360), 0)
+        XCTAssertEqual(hudResolveAndroidBottomNavTabIndex(x: 180, barWidth: 360), 1)
+        XCTAssertEqual(hudResolveAndroidBottomNavTabIndex(x: 350, barWidth: 360), 2)
+        XCTAssertEqual(hudAndroidBottomNavActionForTab(0), SpecialAction.androidRecents)
+        XCTAssertEqual(hudAndroidBottomNavActionForTab(1), SpecialAction.androidHome)
+        XCTAssertEqual(hudAndroidBottomNavActionForTab(2), SpecialAction.androidBack)
+
+        let fit = computeAspectFitRect(containerWidth: 500, containerHeight: 960, streamWidth: 1080, streamHeight: 2160)
+        let bar = hudComputeAndroidBottomNavRect(fitRectTopDown: fit, navHeight: hudAndroidBottomNavBarHeight)
+        XCTAssertEqual(bar.x, fit.x)
+        XCTAssertEqual(bar.y, fit.y + fit.height)
+        XCTAssertEqual(bar.width, fit.width)
+        XCTAssertEqual(bar.height, 40.0)
+
+        let startPt = hudComputeAndroidBottomNavCanvasSwipePoint(
+            isStart: true, downX: 180, downY: 20, currentX: 180, currentY: 20, canvasWidth: 360, canvasHeight: 720
+        )
+        XCTAssertEqual(startPt.x, 180)
+        XCTAssertEqual(startPt.y, 719)
+        let dragPt = hudComputeAndroidBottomNavCanvasSwipePoint(
+            isStart: false, downX: 180, downY: 20, currentX: 182, currentY: -40, canvasWidth: 360, canvasHeight: 720
+        )
+        XCTAssertEqual(dragPt.x, 182)
+        XCTAssertEqual(dragPt.y, 659)
+
+        XCTAssertNotNil(HudVectorIcons.resolvedPath(for: .androidNavRecents))
+        XCTAssertNotNil(HudVectorIcons.resolvedPath(for: .androidNavHome))
+        XCTAssertNotNil(HudVectorIcons.resolvedPath(for: .androidNavBack))
     }
 }

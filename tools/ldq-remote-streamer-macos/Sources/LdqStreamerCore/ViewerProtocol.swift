@@ -151,6 +151,8 @@ public struct ViewerNetworkConfigUpdate: Equatable, Sendable {
     public var transportMode: String?
     public var autoSwitchRelay: Bool?
     public var aggressivePunch: Bool?
+    public var idlePrewarmMode: String?
+    public var punchStrength: String?
     public var relayPoolIds: [String]?
     public var tunnelRoom: String?
 
@@ -160,6 +162,8 @@ public struct ViewerNetworkConfigUpdate: Equatable, Sendable {
         transportMode: String? = nil,
         autoSwitchRelay: Bool? = nil,
         aggressivePunch: Bool? = nil,
+        idlePrewarmMode: String? = nil,
+        punchStrength: String? = nil,
         relayPoolIds: [String]? = nil,
         tunnelRoom: String? = nil
     ) {
@@ -168,6 +172,8 @@ public struct ViewerNetworkConfigUpdate: Equatable, Sendable {
         self.transportMode = transportMode
         self.autoSwitchRelay = autoSwitchRelay
         self.aggressivePunch = aggressivePunch
+        self.idlePrewarmMode = idlePrewarmMode
+        self.punchStrength = punchStrength
         self.relayPoolIds = relayPoolIds
         self.tunnelRoom = tunnelRoom
     }
@@ -178,6 +184,8 @@ public struct ViewerNetworkConfigUpdate: Equatable, Sendable {
         if let transportMode { obj["transportMode"] = transportMode }
         if let autoSwitchRelay { obj["autoSwitchRelay"] = autoSwitchRelay }
         if let aggressivePunch { obj["aggressivePunch"] = aggressivePunch }
+        if let idlePrewarmMode, !idlePrewarmMode.isEmpty { obj["idlePrewarmMode"] = idlePrewarmMode }
+        if let punchStrength, !punchStrength.isEmpty { obj["punchStrength"] = punchStrength }
         if let relayPoolIds { obj["relayPoolIds"] = relayPoolIds }
         if let tunnelRoom { obj["tunnelRoom"] = tunnelRoom }
         return obj
@@ -517,15 +525,19 @@ public struct ViewerConfig: Codable, Equatable, Sendable {
     public var privacyScreen: Bool = false
     public var autoUnlockWindows: Bool = true
     public var lockOnDisconnect: Bool = false
+    public var requireAuthBeforeConnect: Bool = false
     public var blockHostInput: Bool = false
     public var androidKeepUnlocked: Bool = false
     public var androidDimScreen: Bool = false
+    public var androidBottomNav: Bool = false
     public var themeMode: String?
     public var lightTheme: Bool = false
     public var uiFont: String?
     public var portForwards: [ViewerPortForwardRule]?
     public var autoSwitchRelay: Bool = true
     public var aggressivePunch: Bool = true
+    public var idlePrewarmMode: String = "lan"
+    public var punchStrength: String = "auto"
     public var tunnelServer: String = ""
     public var tunnelPort: Int = 0
     public var tunnelRoom: String = ""
@@ -576,6 +588,7 @@ public struct ViewerConfig: Codable, Equatable, Sendable {
         } else {
             androidKeepUnlocked = false
             androidDimScreen = false
+            androidBottomNav = false
             selectedDisplayId = String(selectedDisplayId.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
             var cleaned: [String: ViewerDisplayOverrideConfig] = [:]
             for (rawK, rawV) in displayOverrides {
@@ -619,8 +632,8 @@ public struct ViewerConfig: Codable, Equatable, Sendable {
         case scalePercent, fullscreen
         case redirectAudio, muteWhenUnfocused, redirectClipboard, dynamicResolution, interceptSystemKeys
         case streamFps, targetBitrateMbps, preferHevc, videoEncoder, hostVideoEncoders, useVirtualDisplay, privacyScreen
-        case autoUnlockWindows, lockOnDisconnect, blockHostInput, androidKeepUnlocked, androidDimScreen, themeMode, lightTheme, uiFont
-        case portForwards, autoSwitchRelay, aggressivePunch, tunnelServer, tunnelPort
+        case autoUnlockWindows, lockOnDisconnect, requireAuthBeforeConnect, blockHostInput, androidKeepUnlocked, androidDimScreen, androidBottomNav, themeMode, lightTheme, uiFont
+        case portForwards, autoSwitchRelay, aggressivePunch, idlePrewarmMode, punchStrength, tunnelServer, tunnelPort
         case tunnelRoom, hasTunnelToken, hasPassword, relayPoolIds, relayPool
         case selectedDisplayId, displayOverrides
         case enableCursorCache, swapCmdCtrl
@@ -663,15 +676,25 @@ public struct ViewerConfig: Codable, Equatable, Sendable {
         privacyScreen = (try? c.decodeIfPresent(Bool.self, forKey: .privacyScreen)) ?? false
         autoUnlockWindows = (try? c.decodeIfPresent(Bool.self, forKey: .autoUnlockWindows)) ?? true
         lockOnDisconnect = (try? c.decodeIfPresent(Bool.self, forKey: .lockOnDisconnect)) ?? false
+        requireAuthBeforeConnect = (try? c.decodeIfPresent(Bool.self, forKey: .requireAuthBeforeConnect)) ?? false
         blockHostInput = (try? c.decodeIfPresent(Bool.self, forKey: .blockHostInput)) ?? false
         androidKeepUnlocked = (try? c.decodeIfPresent(Bool.self, forKey: .androidKeepUnlocked)) ?? false
         androidDimScreen = (try? c.decodeIfPresent(Bool.self, forKey: .androidDimScreen)) ?? false
+        androidBottomNav = (try? c.decodeIfPresent(Bool.self, forKey: .androidBottomNav)) ?? false
         themeMode = try? c.decodeIfPresent(String.self, forKey: .themeMode)
         lightTheme = (try? c.decodeIfPresent(Bool.self, forKey: .lightTheme)) ?? false
         uiFont = (try? c.decodeIfPresent(String.self, forKey: .uiFont)).map { normalizeViewerFontFamily($0) }
         portForwards = try? c.decodeIfPresent([ViewerPortForwardRule].self, forKey: .portForwards)
         autoSwitchRelay = (try? c.decodeIfPresent(Bool.self, forKey: .autoSwitchRelay)) ?? true
         aggressivePunch = (try? c.decodeIfPresent(Bool.self, forKey: .aggressivePunch)) ?? true
+        idlePrewarmMode = (try? c.decodeIfPresent(String.self, forKey: .idlePrewarmMode)) ?? "lan"
+        if idlePrewarmMode.isEmpty || idlePrewarmMode == "light" { idlePrewarmMode = "lan" }
+        let decodedStrength = try? c.decodeIfPresent(String.self, forKey: .punchStrength)
+        if let ds = decodedStrength, !ds.isEmpty {
+            punchStrength = (ds == "standard") ? "gentle" : ds
+        } else {
+            punchStrength = aggressivePunch ? "auto" : "gentle"
+        }
         tunnelServer = (try? c.decodeIfPresent(String.self, forKey: .tunnelServer)) ?? ""
         tunnelPort = (try? c.decodeIfPresent(Int.self, forKey: .tunnelPort)) ?? 0
         tunnelRoom = (try? c.decodeIfPresent(String.self, forKey: .tunnelRoom)) ?? ""
@@ -713,6 +736,8 @@ public struct ViewerTelemetry: Equatable, Sendable {
     public var transportMode: String?
     public var autoSwitchRelay: Bool?
     public var aggressivePunch: Bool?
+    public var idlePrewarmMode: String?
+    public var punchStrength: String?
     public var tunnelServer: String?
     public var tunnelPort: Int?
     public var tunnelRoom: String?
@@ -755,9 +780,11 @@ public struct ViewerStreamConfigPayload: Codable, Equatable, Sendable {
     public var muteWhenUnfocused: Bool?
     public var redirectClipboard: Bool?
     public var lockOnDisconnect: Bool?
+    public var requireAuthBeforeConnect: Bool?
     public var blockHostInput: Bool?
     public var androidKeepUnlocked: Bool?
     public var androidDimScreen: Bool?
+    public var androidBottomNav: Bool?
     public var selectedDisplayId: String?
     public var displayOverrides: [String: ViewerDisplayOverrideConfig]?
 }
@@ -808,6 +835,8 @@ private struct RawControlEnvelope: Decodable {
     var transportMode: String?
     var autoSwitchRelay: Bool?
     var aggressivePunch: Bool?
+    var idlePrewarmMode: String?
+    var punchStrength: String?
     var tunnelServer: String?
     var tunnelPort: Int?
     var tunnelRoom: String?
@@ -842,9 +871,11 @@ private struct RawControlEnvelope: Decodable {
     var muteWhenUnfocused: Bool?
     var redirectClipboard: Bool?
     var lockOnDisconnect: Bool?
+    var requireAuthBeforeConnect: Bool?
     var blockHostInput: Bool?
     var androidKeepUnlocked: Bool?
     var androidDimScreen: Bool?
+    var androidBottomNav: Bool?
     var selectedDisplayId: String?
     var displayOverrides: [String: ViewerDisplayOverrideConfig]?
 }
@@ -883,6 +914,8 @@ public enum ViewerControlCodec {
             tm.transportMode = raw.transportMode
             tm.autoSwitchRelay = raw.autoSwitchRelay
             tm.aggressivePunch = raw.aggressivePunch
+            tm.idlePrewarmMode = raw.idlePrewarmMode
+            tm.punchStrength = raw.punchStrength
             tm.tunnelServer = raw.tunnelServer
             tm.tunnelPort = raw.tunnelPort
             tm.tunnelRoom = raw.tunnelRoom
@@ -933,9 +966,11 @@ public enum ViewerControlCodec {
                 muteWhenUnfocused: raw.muteWhenUnfocused,
                 redirectClipboard: raw.redirectClipboard,
                 lockOnDisconnect: raw.lockOnDisconnect,
+                requireAuthBeforeConnect: raw.requireAuthBeforeConnect,
                 blockHostInput: raw.blockHostInput,
                 androidKeepUnlocked: raw.androidKeepUnlocked,
                 androidDimScreen: raw.androidDimScreen,
+                androidBottomNav: raw.androidBottomNav,
                 selectedDisplayId: raw.selectedDisplayId,
                 displayOverrides: raw.displayOverrides
             ))
@@ -4422,6 +4457,57 @@ public func hudComputeRightImeSwitchButtonTopOffset(
     return min(max(aboveTop, minTop), maxTop)
 }
 
+public let hudAndroidBottomNavBarHeight: Double = 40.0
+
+public func hudResolveAndroidBottomNavTabIndex(x: Double, barWidth: Double) -> Int {
+    let safeW = max(1.0, barWidth)
+    let frac = min(max(x / safeW, 0.0), 0.9999)
+    if frac < (1.0 / 3.0) { return 0 }
+    if frac < (2.0 / 3.0) { return 1 }
+    return 2
+}
+
+public func hudAndroidBottomNavActionForTab(_ tabIndex: Int) -> UInt8 {
+    switch tabIndex {
+    case 0: return SpecialAction.androidRecents
+    case 1: return SpecialAction.androidHome
+    default: return SpecialAction.androidBack
+    }
+}
+
+public func hudComputeAndroidBottomNavRect(
+    fitRectTopDown: AspectFitRect,
+    navHeight: Double = hudAndroidBottomNavBarHeight
+) -> ViewerWindowRect {
+    ViewerWindowRect(
+        x: fitRectTopDown.x,
+        y: fitRectTopDown.y + fitRectTopDown.height,
+        width: max(1.0, fitRectTopDown.width),
+        height: max(1.0, navHeight)
+    )
+}
+
+public func hudComputeAndroidBottomNavCanvasSwipePoint(
+    isStart: Bool,
+    downX: Double,
+    downY: Double,
+    currentX: Double,
+    currentY: Double,
+    canvasWidth: Double,
+    canvasHeight: Double
+) -> (x: Double, y: Double) {
+    let maxX = max(0.0, canvasWidth - 1.0)
+    let maxY = max(0.0, canvasHeight - 1.0)
+    if isStart {
+        return (min(max(downX, 0.0), maxX), maxY)
+    }
+    let upwardTravel = max(0.0, downY - currentY)
+    return (
+        min(max(currentX, 0.0), maxX),
+        min(max(maxY - upwardTravel, 0.0), maxY)
+    )
+}
+
 public struct HudPanelDockAnimFrame: Equatable, Sendable {
     public var scaleX: Double
     public var scaleY: Double
@@ -4622,6 +4708,8 @@ public func hudNetworkPanelRequiresRebuild(prev: ViewerTelemetry, next: ViewerTe
     if prev.transportMode != next.transportMode { return true }
     if prev.autoSwitchRelay != next.autoSwitchRelay { return true }
     if prev.aggressivePunch != next.aggressivePunch { return true }
+    if prev.idlePrewarmMode != next.idlePrewarmMode { return true }
+    if prev.punchStrength != next.punchStrength { return true }
     if prev.tunnelRoom != next.tunnelRoom { return true }
     if prev.hasTunnelToken != next.hasTunnelToken { return true }
     if prev.relayPoolIds != next.relayPoolIds { return true }
