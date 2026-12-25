@@ -2,7 +2,6 @@ package com.ldq.rdp.ui.ios
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,10 +35,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ldq.rdp.host.AndroidHostCoordinator
-import com.ldq.rdp.host.AndroidHostMode
-import com.ldq.rdp.host.summarizeAndroidHostPermissions
+import com.ldq.rdp.data.AppDevicePreferences
+import com.ldq.rdp.data.ProfileRepository
 import com.ldq.rdp.model.RelayPoolEntry
+import com.ldq.rdp.tunnel.AndroidNetworkPolicy
 import com.ldq.rdp.update.AndroidUpdateInfo
 import com.ldq.rdp.update.DEFAULT_RELEASE_REPO_URL
 import com.ldq.rdp.ui.components.ReleaseNotesMarkdown
@@ -56,15 +55,9 @@ enum class IosSettingsRoute {
   HOME,
   ADD_SCAN,
   ADD_PIN,
-  ADD_MY_CODE,
-  HOST,
-  PERMISSIONS,
-  CONTROL_MODE,
-  RESOLUTION,
-  HOST_INFO,
-  ROOM_KEY,
   RELAY,
   RELAY_FORM,
+  NETWORK_POLICY,
   THEME,
   TEXT_SIZE,
   UPDATE,
@@ -84,38 +77,12 @@ fun IosMySettingsPage(
   onManualAddHost: () -> Unit,
 ) {
   val context = LocalContext.current
-  val actions = LocalHostActions.current
-  val settings by AndroidHostCoordinator.settings.collectAsStateWithLifecycle()
-  val uiState by AndroidHostCoordinator.uiState.collectAsStateWithLifecycle()
+  val deviceName = remember(context) { AppDevicePreferences.loadDeviceName(context) }
   val themeMode by AppThemePreferences.themeFlow(context).collectAsStateWithLifecycle()
   val textSize by AppTextSizePreferences.textSizeFlow(context).collectAsStateWithLifecycle()
-  val perms = remember(
-    uiState.accessibilityReady,
-    uiState.overlayReady,
-    uiState.notificationsEnabled,
-    uiState.writeSettingsGranted,
-    uiState.storageAllFilesGranted,
-    uiState.imeEnabled,
-    uiState.imeSelected,
-  ) { summarizeAndroidHostPermissions(uiState) }
-
-  val online = uiState.running || uiState.standbyActive || uiState.hasMediaProjection
-  val statusLabel = when {
-    uiState.awaitingConsentFrom.isNotBlank() -> "等待确认"
-    uiState.streaming -> "屏幕共享中"
-    uiState.standbyPausedLocked -> "锁屏休眠"
-    online -> "在线"
-    uiState.starting -> "启动中"
-    else -> "未开启"
-  }
-  val statusColor = when {
-    uiState.awaitingConsentFrom.isNotBlank() || uiState.standbyPausedLocked || uiState.starting -> Ios.orange()
-    online -> Ios.green()
-    else -> Ios.secondaryLabel()
-  }
 
   IosPage(title = "我的", onBack = onBack) {
-    // Identity card（仅展示：设备名 + 被控状态；进入被控设置走下方「被控设置」行）-----
+    // Identity card -------------------------------------------------------------
     IosCard {
       Row(
         modifier = Modifier
@@ -135,28 +102,17 @@ fun IosMySettingsPage(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
           Text(
-            text = settings.deviceName,
+            text = deviceName,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(statusColor),
-            )
-            Text(
-              text = "本机被控 · $statusLabel",
-              style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-              color = Ios.secondaryLabel(),
-            )
-          }
+          Text(
+            text = "远程控制客户端 · v$versionName",
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = Ios.secondaryLabel(),
+          )
         }
       }
     }
@@ -184,15 +140,6 @@ fun IosMySettingsPage(
         )
         IosSeparator(startInset = 58.dp)
         IosRow(
-          title = "本机配对码",
-          subtitle = "生成二维码与配对码，让对方添加本机",
-          glyph = IosGlyph.QR_CODE,
-          glyphTint = Ios.green(),
-          showChevron = true,
-          onClick = { onNavigate(IosSettingsRoute.ADD_MY_CODE) },
-        )
-        IosSeparator(startInset = 58.dp)
-        IosRow(
           title = "手动添加主机",
           subtitle = "已有房间标识、密钥或直连 IP",
           glyph = IosGlyph.PLUS,
@@ -203,43 +150,17 @@ fun IosMySettingsPage(
       }
     }
 
-    // Host service --------------------------------------------------------------
+    // Network policy ------------------------------------------------------------
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      IosGroupLabel("本机被控")
+      IosGroupLabel("网络")
       IosCard {
-        IosSwitchRow(
-          title = "被控在线",
-          subtitle = "亮屏时保持可被连接，锁屏自动休眠省电",
-          checked = online,
-          onCheckedChange = { enabled ->
-            if (enabled) actions?.startOnline?.invoke() else actions?.stopOnline?.invoke()
-          },
-        )
-        IosSeparator(startInset = 16.dp)
         IosRow(
-          title = "被控设置",
-          subtitle = "控制模式、画质上限与共享选项",
-          value = uiState.effectiveMode.label,
+          title = "网络策略",
+          subtitle = "虚拟组网自动发现与流量计费模式",
+          glyph = IosGlyph.NETWORK,
+          glyphTint = com.ldq.rdp.ui.theme.LocalLdqPalette.current.portForwardAccent,
           showChevron = true,
-          onClick = { onNavigate(IosSettingsRoute.HOST) },
-        )
-        IosSeparator(startInset = 16.dp)
-        IosRow(
-          title = "系统权限",
-          subtitle = if (perms.grantedCount == perms.totalCount) {
-            "全部权限已就绪"
-          } else {
-            "还有 ${perms.totalCount - perms.grantedCount} 项待开启"
-          },
-          trailing = {
-            IosStatusPill(
-              text = "${perms.grantedCount}/${perms.totalCount}",
-              color = if (perms.grantedCount == perms.totalCount) Ios.green() else Ios.orange(),
-              showDot = false,
-            )
-          },
-          showChevron = true,
-          onClick = { onNavigate(IosSettingsRoute.PERMISSIONS) },
+          onClick = { onNavigate(IosSettingsRoute.NETWORK_POLICY) },
         )
       }
     }
@@ -305,12 +226,81 @@ fun IosMySettingsPage(
 
     Spacer(modifier = Modifier.height(4.dp))
     Text(
-      text = "LDQ Remote · 本机被控端\n版本 v$versionName · arm64-v8a",
+      text = "LDQ Remote · 远程控制客户端\n版本 v$versionName · arm64-v8a",
       style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
       color = Ios.tertiaryLabel(),
       modifier = Modifier.fillMaxWidth(),
       textAlign = androidx.compose.ui.text.style.TextAlign.Center,
     )
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Network policy                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+@Composable
+fun IosNetworkPolicyPage(onBack: () -> Unit) {
+  val context = LocalContext.current
+  val repo = remember(context) { ProfileRepository(context) }
+  var overlayDiscovery by remember { mutableStateOf(repo.isOverlayDiscoveryEnabled()) }
+  var meteredMode by remember { mutableStateOf(repo.getMeteredMode()) }
+  val meteredOptions = listOf(
+    Triple(AndroidNetworkPolicy.MODE_AUTO, "自动判断", "由系统判断当前网络是否计费"),
+    Triple(AndroidNetworkPolicy.MODE_ON, "按计费网络处理", "始终限制大流量直连与中继"),
+    Triple(AndroidNetworkPolicy.MODE_OFF, "按不计费网络处理", "始终允许所有直连与中继方式"),
+  )
+
+  IosPage(title = "网络策略", onBack = onBack) {
+    IosCard {
+      IosSwitchRow(
+        title = "自动发现虚拟组网",
+        subtitle = "在 VPN 或虚拟组网内自动发现可直连的对端",
+        checked = overlayDiscovery,
+        onCheckedChange = {
+          overlayDiscovery = it
+          repo.setOverlayDiscoveryEnabled(it)
+        },
+      )
+    }
+    IosFootnote("关闭后连接时不再读取虚拟网卡地址，仅使用局域网发现、P2P 与中继节点。")
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      IosGroupLabel("流量计费模式")
+      IosCard {
+        meteredOptions.forEachIndexed { index, option ->
+          if (index > 0) IosSeparator(startInset = 16.dp)
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .iosClickable {
+                meteredMode = option.first
+                repo.setMeteredMode(option.first)
+              }
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(
+                text = option.second,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                color = TextPrimary,
+              )
+              Text(
+                text = option.third,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = Ios.secondaryLabel(),
+              )
+            }
+            if (meteredMode == option.first) {
+              IosIcon(IosGlyph.CHECK, Ios.tint(), Modifier.size(19.dp), strokeWidth = 2.6f)
+            }
+          }
+        }
+      }
+    }
+    IosFootnote("仅影响控制端建立连接时的方式选择；已建立的会话不会被中断。")
   }
 }
 

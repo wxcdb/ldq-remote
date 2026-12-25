@@ -87,15 +87,11 @@ data class FreeP2PSyncOutcome(
   val boundProfilesCount: Int,
   val updatedAt: String,
   val message: String,
-  val hostRelayPoolIds: List<String> = emptyList(),
-  val hostRelayPoolChanged: Boolean = false,
-  val hostRelayAutoMounted: Boolean = false,
 )
 
 /**
  * Returns true when this device appears freshly installed (no relay pool entries,
- * no paired remote profiles, and no host-mounted relay IDs) and auto-bootstrap
- * has not yet completed.
+ * no paired remote profiles) and auto-bootstrap has not yet completed.
  */
 private fun isLegacyFreeP2PDisplayName(name: String): Boolean {
   val compact = name.trim().replace(" ", "").replace("　", "").lowercase()
@@ -111,12 +107,10 @@ fun needsFreeP2PPresetBackfill(poolState: RelayPoolState): Boolean =
 fun shouldAutoBootstrapFreeP2P(
   poolState: RelayPoolState,
   profiles: List<ConnectionProfile>,
-  hostRelayIds: List<String>,
 ): Boolean =
   !poolState.autoBootstrapDone &&
     poolState.entries.isEmpty() &&
-    profiles.isEmpty() &&
-    hostRelayIds.isEmpty()
+    profiles.isEmpty()
 
 fun isGitHubHostedUrl(rawUrl: String): Boolean {
   val host = runCatching { URI(rawUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -227,8 +221,6 @@ fun mergeFreeP2PNodes(
   currentProfiles: List<ConnectionProfile>,
   manifest: FreeP2PNodesManifest,
   generateId: () -> String = { UUID.randomUUID().toString() },
-  currentHostRelayIds: List<String> = emptyList(),
-  autoMountHostIfEmpty: Boolean = false,
   markAutoBootstrapDone: Boolean = false,
 ): FreeP2PSyncOutcome {
   val mutableEntries = currentState.entries.toMutableList()
@@ -316,14 +308,10 @@ fun mergeFreeP2PNodes(
 
   val (remappedDefaults, _) = remapProfilePoolIds(currentState.defaultPairIds, rebind)
   val validDefaultIds = filterValidRelayPoolIds(remappedDefaults, normalizedEntries)
-  val (remappedHostIds, _) = remapProfilePoolIds(currentHostRelayIds, rebind)
-  val validHostIds = filterValidRelayPoolIds(remappedHostIds, normalizedEntries)
-  // 节点模型统一：「已启用」集合同时驱动新设备配对默认与本机被控挂载；旧数据只有挂载集合时迁移过来。
-  val effectiveEnabled = if (validDefaultIds.isEmpty() && validHostIds.isNotEmpty()) validHostIds else validDefaultIds
-  val nextDefaultIds = if (effectiveEnabled.isEmpty() && validSyncedIds.isNotEmpty()) {
+  val nextDefaultIds = if (validDefaultIds.isEmpty() && validSyncedIds.isNotEmpty()) {
     validSyncedIds
   } else {
-    expandSyncedGroupIfActive(effectiveEnabled)
+    expandSyncedGroupIfActive(validDefaultIds)
   }
 
   val nextPoolState = RelayPoolState(
@@ -332,10 +320,6 @@ fun mergeFreeP2PNodes(
     bootstrappedFromV1 = true,
     autoBootstrapDone = currentState.autoBootstrapDone || markAutoBootstrapDone,
   )
-
-  val hostAutoMounted = autoMountHostIfEmpty && validHostIds.isEmpty() && validDefaultIds.isEmpty() && validSyncedIds.isNotEmpty()
-  val nextHostRelayIds = nextDefaultIds
-  val hostRelayPoolChanged = nextHostRelayIds != currentHostRelayIds
 
   var reboundProfiles = false
   val remappedProfiles = currentProfiles.map { profile ->
@@ -385,9 +369,6 @@ fun mergeFreeP2PNodes(
     boundProfilesCount = boundProfilesCount,
     updatedAt = manifest.updatedAt,
     message = message,
-    hostRelayPoolIds = nextHostRelayIds,
-    hostRelayPoolChanged = hostRelayPoolChanged,
-    hostRelayAutoMounted = hostAutoMounted,
   )
 }
 

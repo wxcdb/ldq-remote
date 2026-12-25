@@ -171,40 +171,29 @@ class FreeP2PNodeSyncTest {
   }
 
   @Test
-  fun freshBootstrapChecksExistingStateAndAutoMountsHostRelaysWithRebindAndPrune() {
+  fun freshBootstrapChecksExistingStateAndMergeKeepsDefaultPairIdsAndPrunesDisabled() {
     assertTrue(
       shouldAutoBootstrapFreeP2P(
         poolState = RelayPoolState(),
         profiles = emptyList(),
-        hostRelayIds = emptyList(),
       ),
     )
     assertFalse(
       shouldAutoBootstrapFreeP2P(
         poolState = RelayPoolState(autoBootstrapDone = true),
         profiles = emptyList(),
-        hostRelayIds = emptyList(),
       ),
     )
     assertFalse(
       shouldAutoBootstrapFreeP2P(
         poolState = RelayPoolState(entries = listOf(RelayPoolEntry(id = "e1", name = "n", addr = "a:34880"))),
         profiles = emptyList(),
-        hostRelayIds = emptyList(),
       ),
     )
     assertFalse(
       shouldAutoBootstrapFreeP2P(
         poolState = RelayPoolState(),
         profiles = listOf(ConnectionProfile(id = "p1", name = "pc", host = "127.0.0.1")),
-        hostRelayIds = emptyList(),
-      ),
-    )
-    assertFalse(
-      shouldAutoBootstrapFreeP2P(
-        poolState = RelayPoolState(),
-        profiles = emptyList(),
-        hostRelayIds = listOf("h1"),
       ),
     )
 
@@ -225,29 +214,19 @@ class FreeP2PNodeSyncTest {
       currentProfiles = emptyList(),
       manifest = m1,
       generateId = { "free-id-${seq++}" },
-      currentHostRelayIds = emptyList(),
-      autoMountHostIfEmpty = true,
       markAutoBootstrapDone = true,
     )
     assertTrue(freshOut.poolState.autoBootstrapDone)
-    assertTrue(freshOut.hostRelayAutoMounted)
-    assertTrue(freshOut.hostRelayPoolChanged)
-    assertEquals(listOf("free-id-1", "free-id-2"), freshOut.hostRelayPoolIds)
     assertEquals(listOf("free-id-1", "free-id-2"), freshOut.poolState.defaultPairIds)
 
-    // 已启用集合统一驱动配对默认与本机被控挂载：同步后本机挂载跟随已启用集合。
-    val unifiedHostOut = mergeFreeP2PNodes(
+    val repeatOut = mergeFreeP2PNodes(
       currentState = freshOut.poolState,
       currentProfiles = emptyList(),
       manifest = m1,
-      currentHostRelayIds = emptyList(),
-      autoMountHostIfEmpty = false,
     )
-    assertFalse(unifiedHostOut.hostRelayAutoMounted)
-    assertTrue(unifiedHostOut.hostRelayPoolChanged)
-    assertEquals(listOf("free-id-1", "free-id-2"), unifiedHostOut.hostRelayPoolIds)
+    assertEquals(listOf("free-id-1", "free-id-2"), repeatOut.poolState.defaultPairIds)
 
-    // Upstream disables free-1 -> disabled ID is pruned from hostRelayPoolIds.
+    // Upstream disables free-1 -> disabled ID is pruned from pool and defaults.
     val m2 = parseFreeP2PNodesManifest(
       """
       {
@@ -263,12 +242,10 @@ class FreeP2PNodeSyncTest {
       currentState = freshOut.poolState,
       currentProfiles = emptyList(),
       manifest = m2,
-      currentHostRelayIds = freshOut.hostRelayPoolIds,
-      autoMountHostIfEmpty = false,
     )
-    assertFalse(prunedOut.hostRelayAutoMounted)
-    assertTrue(prunedOut.hostRelayPoolChanged)
-    assertEquals(listOf("free-id-2"), prunedOut.hostRelayPoolIds)
+    assertEquals(1, prunedOut.removed)
+    assertEquals(listOf("free-id-2"), prunedOut.poolState.entries.map { it.id })
+    assertEquals(listOf("free-id-2"), prunedOut.poolState.defaultPairIds)
   }
 
   @Test
@@ -351,8 +328,6 @@ class FreeP2PNodeSyncTest {
       ),
       manifest = manifest,
       generateId = { "new-${seq++}" },
-      currentHostRelayIds = listOf("m1", "old-1"),
-      autoMountHostIfEmpty = false,
       markAutoBootstrapDone = true,
     )
 
@@ -360,7 +335,6 @@ class FreeP2PNodeSyncTest {
     val display = buildRelayPoolDisplayItems(outcome.poolState.entries)
     assertEquals(listOf("m1", FREE_P2P_GROUP_ID), display.map { it.id })
     assertEquals(listOf("old-1", "new-1"), outcome.poolState.defaultPairIds)
-    assertEquals(listOf("old-1", "new-1"), outcome.hostRelayPoolIds)
     assertEquals(listOf("m1", "old-1", "new-1"), outcome.profiles.single().relayPoolIds)
   }
 

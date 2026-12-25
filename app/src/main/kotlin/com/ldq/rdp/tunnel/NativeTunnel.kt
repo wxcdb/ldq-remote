@@ -88,34 +88,6 @@ object NativeTunnel {
 
   @JvmStatic external fun nativeSyncPunchStrengthJson(requestJson: String): String
 
-  @JvmStatic external fun nativeStartHostJson(configJson: String): String
-
-  @JvmStatic external fun nativeStopHost(handle: Long)
-
-  @JvmStatic external fun nativeGetHostStatusJson(handle: Long): String
-
-  @JvmStatic external fun nativeHostStartPairingJson(handle: Long): String
-
-  @JvmStatic external fun nativeHostCancelPairingJson(handle: Long): String
-
-  @JvmStatic external fun nativeHostUnpinClientJson(handle: Long, fp: String): String
-
-  @JvmStatic external fun nativeHostUnpinClientPassiveJson(handle: Long, fp: String): String
-
-  @JvmStatic external fun nativeHostRenameClientJson(handle: Long, fp: String, name: String): String
-
-  @JvmStatic external fun nativeHostSetClientControlJson(handle: Long, fp: String, allowed: Boolean): String
-
-  @JvmStatic external fun nativeHostSetClientControlOfflineJson(stateDir: String, fp: String, allowed: Boolean): String
-
-  @JvmStatic external fun nativeHostSetClientIdleAccessJson(handle: Long, fp: String, allowed: Boolean): String
-
-  @JvmStatic external fun nativeHostSetClientIdleAccessOfflineJson(stateDir: String, fp: String, allowed: Boolean): String
-
-  @JvmStatic external fun nativeHostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String
-
-  @JvmStatic external fun nativeHostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String
-
   @JvmStatic external fun nativeTerminalListJson(handle: Long): String
 
   @JvmStatic external fun nativeTerminalKillJson(handle: Long, sessionId: String): String
@@ -133,38 +105,4 @@ object NativeTunnel {
 
   @JvmStatic external fun nativeTerminalClose(termHandle: Long, kill: Boolean)
 
-  @JvmStatic external fun nativeHostUnpinClientOfflineJson(stateDir: String, fp: String): String
-
-  @JvmStatic external fun nativeHostUnpinClientPassiveOfflineJson(stateDir: String, fp: String): String
-
-  @JvmStatic external fun nativeHostAckPendingUnpairsJson(handle: Long, stateDir: String, fpsJson: String, maxUnpairedAtMs: Long): String
-
-  @JvmStatic external fun nativeHostRenameClientOfflineJson(stateDir: String, fp: String, name: String): String
-
-  @JvmStatic external fun nativeHostListTrustedClientsJson(stateDir: String): String
-
-  @JvmStatic external fun nativeHostKickControllerJson(handle: Long, sessionId: String): String
-
-  @JvmStatic external fun nativeHostInvalidateWallpaper(handle: Long)
-
-  @JvmStatic external fun nativeHostUpdateScreenSize(handle: Long, width: Int, height: Int)
-
-  @JvmStatic external fun nativeHostUpdateRelayServersJson(handle: Long, relayServersJson: String): String
-
-  @JvmStatic external fun nativePollHostStreamRequestJson(handle: Long, timeoutMs: Int): String
-
-  @JvmStatic external fun nativeHostRespondStreamRequestJson(
-    handle: Long,
-    reqId: Long,
-    accept: Boolean,
-    reason: String,
-    targetAddr: String,
-    authToken: String,
-  ): String
-
-  @JvmStatic external fun nativeHostSetStreamTarget(handle: Long, targetAddr: String, authToken: String)
-
-  @JvmStatic external fun nativeHostGetConfigJson(stateDir: String, hostName: String): String
-
-  @JvmStatic external fun nativeHostSaveConfigJson(requestJson: String): String
 }

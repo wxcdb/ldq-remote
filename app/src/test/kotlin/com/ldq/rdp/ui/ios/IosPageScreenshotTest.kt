@@ -180,8 +180,6 @@ class IosPageScreenshotTest {
         kickFeedbackIsError = false,
         wallpaperBitmap = null,
         wallpaperError = null,
-        matchedClient = null,
-        onToggleAllowControlMe = null,
         onBack = {},
         onConnect = {},
         onKickController = {},
@@ -276,38 +274,11 @@ class IosPageScreenshotTest {
     snapshot("06-settings") {
       com.ldq.rdp.ui.home.SettingsScreen(
         relayPool = emptyList(),
-        profiles = emptyList(),
-        accessibilityEnabled = false,
-        multiControlEnabled = false,
-        overlayEnabled = false,
         onSavePoolEntry = { Result.success(Unit) },
         onDeletePoolEntry = { Result.success(Unit) },
-        onOpenAccessibilitySettings = {},
-        onOpenOverlaySettings = {},
         onManualAddHost = {},
         onBack = {},
       )
-    }
-  }
-
-  @Test
-  fun settingsHost() {
-    snapshot("12-settings-host") {
-      IosHostPage(
-        onBack = {},
-        onOpenPermissions = {},
-        onOpenControlMode = {},
-        onOpenResolution = {},
-        onOpenInfo = {},
-        onOpenRoomKey = {},
-      )
-    }
-  }
-
-  @Test
-  fun settingsPermissions() {
-    snapshot("13-settings-permissions") {
-      IosPermissionPage(onBack = {}, onOpenOverlaySettings = {})
     }
   }
 
@@ -358,6 +329,13 @@ class IosPageScreenshotTest {
         onSave = { Result.success(Unit) },
         onDelete = {},
       )
+    }
+  }
+
+  @Test
+  fun networkPolicy() {
+    snapshot("37-network-policy") {
+      IosNetworkPolicyPage(onBack = {})
     }
   }
 
@@ -625,8 +603,6 @@ class IosPageScreenshotTest {
         kickFeedbackIsError = false,
         wallpaperBitmap = null,
         wallpaperError = null,
-        matchedClient = null,
-        onToggleAllowControlMe = null,
         onBack = {},
         onConnect = {},
         onKickController = {},

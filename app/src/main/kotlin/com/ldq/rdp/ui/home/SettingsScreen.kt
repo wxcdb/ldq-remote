@@ -99,29 +99,20 @@ import com.ldq.rdp.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.ldq.rdp.ui.ios.IosControlModePage
-import com.ldq.rdp.ui.ios.IosHostInfoPage
-import com.ldq.rdp.ui.ios.IosHostPage
 import com.ldq.rdp.ui.ios.IosRelayPoolPage
-import com.ldq.rdp.ui.ios.IosMyPairCodePage
+import com.ldq.rdp.ui.ios.IosNetworkPolicyPage
 import com.ldq.rdp.ui.ios.IosMySettingsPage
 import com.ldq.rdp.ui.ios.IosPairPinPage
 import com.ldq.rdp.ui.ios.IosPairScanPage
-import com.ldq.rdp.ui.ios.IosPermissionPage
 import com.ldq.rdp.ui.ios.IosRelayFormPage
-import com.ldq.rdp.ui.ios.IosResolutionPage
-import com.ldq.rdp.ui.ios.IosRoomKeyPage
 import com.ldq.rdp.ui.ios.IosSettingsRoute
 import com.ldq.rdp.ui.ios.IosTextSizePage
 import com.ldq.rdp.ui.ios.IosThemePage
 import com.ldq.rdp.ui.ios.IosUpdatePage
-import com.ldq.rdp.ui.ios.LocalHostActions
-import com.ldq.rdp.ui.ios.rememberHostActions
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -245,10 +236,6 @@ fun RelayPoolChipSelector(
 @Composable
 fun SettingsScreen(
   relayPool: List<RelayPoolEntry>,
-  profiles: List<ConnectionProfile>,
-  accessibilityEnabled: Boolean,
-  multiControlEnabled: Boolean,
-  overlayEnabled: Boolean,
   startWithAddRelayDraft: Boolean = false,
   updateInfo: AndroidUpdateInfo? = null,
   updateChecking: Boolean = false,
@@ -271,42 +258,12 @@ fun SettingsScreen(
   onSaveUpdateMirror: (String) -> Result<String> = { Result.success(it) },
   onSavePoolEntry: (RelayPoolEntry) -> Result<Unit>,
   onDeletePoolEntry: (String) -> Result<Unit>,
-  onOpenAccessibilitySettings: () -> Unit,
-  onOpenAppDetailsSettings: (() -> Unit)? = null,
-  onOpenOverlaySettings: () -> Unit,
   onManualAddHost: () -> Unit,
   defaultPairRelayIds: List<String> = emptyList(),
   onDefaultPairRelayIdsChange: (List<String>) -> Unit = {},
   onPairingCompleted: (PairHostResult) -> Unit = {},
-  onInboundPaired: () -> Unit = {},
-  overlayDiscoveryEnabled: Boolean = true,
-  onToggleOverlayDiscovery: (Boolean) -> Unit = {},
-  meteredMode: String = "auto",
-  onChangeMeteredMode: (String) -> Unit = {},
-  scrollToHostOnOpen: Boolean = false,
-  onConsumeScrollToHost: () -> Unit = {},
   onBack: () -> Unit,
 ) {
-  val context = LocalContext.current
-  val appDetailsState = rememberUpdatedState(onOpenAppDetailsSettings)
-  val openAppDetails: () -> Unit = {
-    val explicit = appDetailsState.value
-    if (explicit != null) {
-      explicit()
-    } else {
-      runCatching {
-        context.startActivity(
-          Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${context.packageName}"),
-          )
-        )
-      }
-      Unit
-    }
-  }
-  val hostActions = rememberHostActions(onOpenAppDetailsSettings = openAppDetails)
-
   val stack = remember { mutableStateListOf<IosSettingsRoute>() }
   val route = stack.lastOrNull() ?: IosSettingsRoute.HOME
   var relayEditingId by remember { mutableStateOf<String?>(null) }
@@ -337,130 +294,95 @@ fun SettingsScreen(
     }
   }
 
-  LaunchedEffect(scrollToHostOnOpen) {
-    if (scrollToHostOnOpen) onConsumeScrollToHost()
-  }
+  when (route) {
+    IosSettingsRoute.HOME -> IosMySettingsPage(
+      versionName = BuildConfig.VERSION_NAME,
+      updateInfo = updateInfo,
+      updateChecking = updateChecking,
+      onBack = onBack,
+      onNavigate = { target -> push(target) },
+      onManualAddHost = onManualAddHost,
+    )
 
-  CompositionLocalProvider(LocalHostActions provides hostActions) {
-    when (route) {
-      IosSettingsRoute.HOME -> IosMySettingsPage(
-        versionName = BuildConfig.VERSION_NAME,
-        updateInfo = updateInfo,
-        updateChecking = updateChecking,
-        onBack = onBack,
-        onNavigate = { target -> push(target) },
-        onManualAddHost = onManualAddHost,
-      )
+    IosSettingsRoute.ADD_SCAN -> IosPairScanPage(
+      relayPool = relayPool,
+      selectedPoolIds = defaultPairRelayIds,
+      onBack = ::pop,
+      onSwitchToPin = { replaceTop(IosSettingsRoute.ADD_PIN) },
+      onPaired = onPairingCompleted,
+    )
 
-      IosSettingsRoute.ADD_SCAN -> IosPairScanPage(
-        relayPool = relayPool,
-        selectedPoolIds = defaultPairRelayIds,
-        onBack = ::pop,
-        onSwitchToPin = { replaceTop(IosSettingsRoute.ADD_PIN) },
-        onPaired = onPairingCompleted,
-      )
-
-      IosSettingsRoute.ADD_PIN -> IosPairPinPage(
-        relayPool = relayPool,
-        defaultSelectedPoolIds = defaultPairRelayIds,
-        onOpenPoolSettings = {
-          if (relayPool.isEmpty()) {
-            relayEditingId = null
-            push(IosSettingsRoute.RELAY_FORM)
-          } else {
-            push(IosSettingsRoute.RELAY)
-          }
-        },
-        onBack = ::pop,
-        onSwitchToScan = { replaceTop(IosSettingsRoute.ADD_SCAN) },
-        onPaired = onPairingCompleted,
-      )
-
-      IosSettingsRoute.ADD_MY_CODE -> IosMyPairCodePage(
-        onBack = ::pop,
-        onInboundPaired = onInboundPaired,
-      )
-
-      IosSettingsRoute.HOST -> IosHostPage(
-        onBack = ::pop,
-        onOpenPermissions = { push(IosSettingsRoute.PERMISSIONS) },
-        onOpenControlMode = { push(IosSettingsRoute.CONTROL_MODE) },
-        onOpenResolution = { push(IosSettingsRoute.RESOLUTION) },
-        onOpenInfo = { push(IosSettingsRoute.HOST_INFO) },
-        onOpenRoomKey = { push(IosSettingsRoute.ROOM_KEY) },
-        overlayDiscoveryEnabled = overlayDiscoveryEnabled,
-        onToggleOverlayDiscovery = onToggleOverlayDiscovery,
-        meteredMode = meteredMode,
-        onChangeMeteredMode = onChangeMeteredMode,
-      )
-
-      IosSettingsRoute.PERMISSIONS -> IosPermissionPage(
-        onBack = ::pop,
-        onOpenOverlaySettings = onOpenOverlaySettings,
-      )
-
-      IosSettingsRoute.CONTROL_MODE -> IosControlModePage(onBack = ::pop)
-
-      IosSettingsRoute.RESOLUTION -> IosResolutionPage(onBack = ::pop)
-
-      IosSettingsRoute.HOST_INFO -> IosHostInfoPage(onBack = ::pop)
-
-      IosSettingsRoute.ROOM_KEY -> IosRoomKeyPage(onBack = ::pop)
-
-      IosSettingsRoute.RELAY -> IosRelayPoolPage(
-        title = "中转服务器",
-        entries = relayPool,
-        enabledIds = defaultPairRelayIds,
-        syncing = freeP2PSyncing,
-        syncingStatus = freeP2PSyncStatus,
-        syncingIsError = freeP2PSyncIsError,
-        onBack = ::pop,
-        onToggle = { next -> onDefaultPairRelayIdsChange(next) },
-        onAdd = {
+    IosSettingsRoute.ADD_PIN -> IosPairPinPage(
+      relayPool = relayPool,
+      defaultSelectedPoolIds = defaultPairRelayIds,
+      onOpenPoolSettings = {
+        if (relayPool.isEmpty()) {
           relayEditingId = null
           push(IosSettingsRoute.RELAY_FORM)
-        },
-        onEdit = { entry ->
-          relayEditingId = entry.id
-          push(IosSettingsRoute.RELAY_FORM)
-        },
-        onDelete = { id -> onDeletePoolEntry(id) },
-        onSyncFreeNodes = onSyncFreeP2PNodes,
-        onDismissStatus = onDismissFreeP2PSyncStatus,
-      )
+        } else {
+          push(IosSettingsRoute.RELAY)
+        }
+      },
+      onBack = ::pop,
+      onSwitchToScan = { replaceTop(IosSettingsRoute.ADD_SCAN) },
+      onPaired = onPairingCompleted,
+    )
 
-      IosSettingsRoute.RELAY_FORM -> IosRelayFormPage(
-        initial = relayPool.firstOrNull { it.id == relayEditingId },
-        onBack = ::pop,
-        onSave = onSavePoolEntry,
-        onDelete = { id ->
-          onDeletePoolEntry(id)
-          Unit
-        },
-      )
+    IosSettingsRoute.RELAY -> IosRelayPoolPage(
+      title = "中转服务器",
+      entries = relayPool,
+      enabledIds = defaultPairRelayIds,
+      syncing = freeP2PSyncing,
+      syncingStatus = freeP2PSyncStatus,
+      syncingIsError = freeP2PSyncIsError,
+      onBack = ::pop,
+      onToggle = { next -> onDefaultPairRelayIdsChange(next) },
+      onAdd = {
+        relayEditingId = null
+        push(IosSettingsRoute.RELAY_FORM)
+      },
+      onEdit = { entry ->
+        relayEditingId = entry.id
+        push(IosSettingsRoute.RELAY_FORM)
+      },
+      onDelete = { id -> onDeletePoolEntry(id) },
+      onSyncFreeNodes = onSyncFreeP2PNodes,
+      onDismissStatus = onDismissFreeP2PSyncStatus,
+    )
 
-      IosSettingsRoute.THEME -> IosThemePage(onBack = ::pop)
+    IosSettingsRoute.RELAY_FORM -> IosRelayFormPage(
+      initial = relayPool.firstOrNull { it.id == relayEditingId },
+      onBack = ::pop,
+      onSave = onSavePoolEntry,
+      onDelete = { id ->
+        onDeletePoolEntry(id)
+        Unit
+      },
+    )
 
-      IosSettingsRoute.TEXT_SIZE -> IosTextSizePage(onBack = ::pop)
+    IosSettingsRoute.NETWORK_POLICY -> IosNetworkPolicyPage(onBack = ::pop)
 
-      IosSettingsRoute.UPDATE -> IosUpdatePage(
-        versionName = BuildConfig.VERSION_NAME,
-        updateInfo = updateInfo,
-        updateChecking = updateChecking,
-        updateDownloading = updateDownloading,
-        updateProgressPct = updateProgressPct,
-        updateDownloadedBytes = updateDownloadedBytes,
-        updateTotalBytes = updateTotalBytes,
-        updateError = updateError,
-        hasDownloadedApk = hasDownloadedApk,
-        canInstallPackages = canInstallPackages,
-        mirrorPrefix = updateMirrorPrefix,
-        onBack = ::pop,
-        onCheckUpdate = onCheckUpdate,
-        onDownloadOrInstall = onDownloadOrInstallUpdate,
-        onOpenInstallPermission = onOpenInstallPermissionSettings,
-        onSaveMirror = onSaveUpdateMirror,
-      )
-    }
+    IosSettingsRoute.THEME -> IosThemePage(onBack = ::pop)
+
+    IosSettingsRoute.TEXT_SIZE -> IosTextSizePage(onBack = ::pop)
+
+    IosSettingsRoute.UPDATE -> IosUpdatePage(
+      versionName = BuildConfig.VERSION_NAME,
+      updateInfo = updateInfo,
+      updateChecking = updateChecking,
+      updateDownloading = updateDownloading,
+      updateProgressPct = updateProgressPct,
+      updateDownloadedBytes = updateDownloadedBytes,
+      updateTotalBytes = updateTotalBytes,
+      updateError = updateError,
+      hasDownloadedApk = hasDownloadedApk,
+      canInstallPackages = canInstallPackages,
+      mirrorPrefix = updateMirrorPrefix,
+      onBack = ::pop,
+      onCheckUpdate = onCheckUpdate,
+      onDownloadOrInstall = onDownloadOrInstallUpdate,
+      onOpenInstallPermission = onOpenInstallPermissionSettings,
+      onSaveMirror = onSaveUpdateMirror,
+    )
   }
 }

@@ -911,11 +911,11 @@ class ProfileRepository(
     nextState to propagated
   }
 
-  fun prepareAutoBootstrapFreeP2P(hostRelayIds: List<String>): Boolean = synchronized(profileIoLock) {
+  fun prepareAutoBootstrapFreeP2P(): Boolean = synchronized(profileIoLock) {
     val curState = loadRelayPoolStateLocked()
     if (curState.autoBootstrapDone) return@synchronized false
     val curProfiles = loadProfiles()
-    if (shouldAutoBootstrapFreeP2P(curState, curProfiles, hostRelayIds)) {
+    if (shouldAutoBootstrapFreeP2P(curState, curProfiles)) {
       return@synchronized true
     }
     writeRelayPoolStateLocked(curState.copy(autoBootstrapDone = true))
@@ -933,8 +933,6 @@ class ProfileRepository(
   suspend fun syncFreeP2PNodes(
     mirrorPrefix: String = "",
     manifestUrl: String = DEFAULT_FREE_P2P_NODES_URL,
-    currentHostRelayIds: List<String> = emptyList(),
-    autoMountHostIfEmpty: Boolean = false,
     markAutoBootstrapDone: Boolean = false,
   ): Result<FreeP2PSyncOutcome> = runCatching {
     val manifest = fetchFreeP2PNodesManifest(
@@ -949,8 +947,6 @@ class ProfileRepository(
         currentState = curState,
         currentProfiles = curProfiles,
         manifest = manifest,
-        currentHostRelayIds = currentHostRelayIds,
-        autoMountHostIfEmpty = autoMountHostIfEmpty,
         markAutoBootstrapDone = markAutoBootstrapDone,
       )
       writeRelayPoolStateLocked(outcome.poolState)
@@ -970,43 +966,6 @@ class ProfileRepository(
     )
     writeRelayPoolStateLocked(nextState)
     nextState
-  }
-
-  fun upsertFromBidirectionalPeer(
-    peerHost: com.ldq.rdp.tunnel.PairedPeerHostDescriptor,
-    peerClientFp: String,
-  ): List<ConnectionProfile> {
-    val firstRelay = peerHost.relayServers.firstOrNull()?.addr
-      ?: peerHost.serverAddrs.firstOrNull()
-      ?: peerHost.serverAddr
-    val cleanServer = firstRelay.trim()
-    val srvPort = cleanServer.substringAfterLast(':', "")
-      .toIntOrNull()
-      ?.takeIf { it in 1..65535 }
-      ?: 34880
-    val srvHost = if (cleanServer.contains(':')) cleanServer.substringBeforeLast(':') else cleanServer
-    val synthetic = PairHostResult(
-      hostName = peerHost.hostName,
-      hostFingerprint = peerHost.hostFingerprint,
-      hostClientFingerprint = peerClientFp.trim(),
-      localFingerprint = "",
-      serverHost = srvHost,
-      serverPort = srvPort,
-      room = peerHost.room,
-      token = peerHost.token,
-      serverToken = peerHost.serverToken,
-      targetPort = peerHost.targetPort,
-      streamPort = peerHost.streamPort,
-      serverAddrs = peerHost.serverAddrs,
-      relayServers = peerHost.relayServers,
-      wallpaperBase64 = peerHost.wallpaperBase64,
-      wallpaperHash = peerHost.wallpaperHash,
-      hostOs = peerHost.hostOs,
-      screenWidth = peerHost.screenWidth,
-      screenHeight = peerHost.screenHeight,
-      pairedAtMs = peerHost.pairedAtMs,
-    )
-    return upsertPairedProfile(synthetic)
   }
 
   fun removeProfilesByPeerFingerprints(

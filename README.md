@@ -6,7 +6,7 @@
 
 **跨平台远程桌面 · Android iOS 风格界面 · 双模式串流 / RDP · P2P 与自建中继**
 
-[![Android](https://img.shields.io/badge/Android-0.6.45-0F766E?style=flat-square)](./releases/ldq-remote-v0.6.45-android-arm64.apk)
+[![Android](https://img.shields.io/badge/Android-0.6.46-0F766E?style=flat-square)](./releases/ldq-remote-v0.6.46-android-arm64.apk)
 [![FreeRDP](https://img.shields.io/badge/FreeRDP-3.35.0-0F766E?style=flat-square)](#双模式远控)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](./LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20Relay-black?style=flat-square)](#从源码构建)
@@ -38,7 +38,7 @@
 | 云节点管理 | 网络与线路 | 更多设置 | 我的 |
 | :---: | :---: | :---: | :---: |
 | <img src="./docs/images/screenshots/cloud-nodes.png" width="200" alt="云节点管理页" /> | <img src="./docs/images/screenshots/network-editor.png" width="200" alt="网络与线路页" /> | <img src="./docs/images/screenshots/more-settings.png" width="200" alt="更多设置页" /> | <img src="./docs/images/screenshots/profile.png" width="200" alt="我的页面" /> |
-| 支持多节点、自建节点与节点同步 | RDP / 串流、P2P / 中继 / 直连 | 音频、麦克风、摄像头、SD 卡重定向等 | 扫码、配对码与添加设备统一入口 |
+| 支持多节点、自建节点与节点同步 | RDP / 串流、P2P / 中继 / 直连 | 音频、麦克风、摄像头、SD 卡重定向等 | 纯控制端：扫码、配对码与手动添加主机 |
 
 ---
 
@@ -48,7 +48,7 @@
 
 - **iOS 风格设计系统**：卡片、分节标签、胶囊按钮与细开关统一视觉，默认深色主题并适配浅色模式。
 - **设备详情页**：顶部封面与 3×3 快捷入口合并为单卡片，点击「进入桌面」或快捷入口即可直达显示画质、键鼠触控、安全隐私、网络线路、终端、文件传输、端口映射、P2P 设置与更多设置。
-- **统一设备入口**：扫码配对、输入配对码、本机配对码与手动添加主机统一收进「我的」页面；被控在线、系统权限与外观设置同页管理。
+- **纯控制端定位**：Android 客户端只用于远控其他设备，已完整移除本机被控端、本机配对码与被控权限入口；扫码配对、输入配对码与手动添加主机统一收进「我的」页面，网络策略、外观设置与版本更新同页管理。
 - **会话控制面板**：快捷设置直接覆盖分辨率、缩放、线路、编码、画质与状态监控开关，常用操作不必进入多级菜单；其余设置统一收口到设备详情页。
 - **整套设置集中到设备详情**：显示画质、键鼠触控、安全隐私、网络线路、文件传输与更多设置都在设备详情页完成配置，会话面板只保留常见快捷项。
 
@@ -77,15 +77,15 @@
 
 ### Android 客户端
 
-- **最新版本**：v0.6.45（arm64-v8a，同步上游 v0.3.9）
-- **APK 下载**：[ldq-remote-v0.6.45-android-arm64.apk](./releases/ldq-remote-v0.6.45-android-arm64.apk)
-- **文件大小**：83,759,579 字节
-- **SHA-256**：`7328117FF3C52D04AB83422716752176533D2768D0F04A2EC60EE6CA634C8991`
+- **最新版本**：v0.6.46（arm64-v8a，纯控制端，基于上游 v0.3.9）
+- **APK 下载**：[ldq-remote-v0.6.46-android-arm64.apk](./releases/ldq-remote-v0.6.46-android-arm64.apk)
+- **文件大小**：82,069,207 字节
+- **SHA-256**：`C8AEC5CA60A4820FB87610D3BBE5F39B750802682EC72EEFD991EF4F387A5171`
 
 ### 快速上手
 
 1. **安装 APK**：安装后按页面引导授予所需权限。
-2. **被控端上线**：在被控设备打开「我的 → 本机被控 → 被控在线」，并进入「本机配对码」展示二维码或配对码。
+2. **被控端上线**：在 Windows / macOS 被控设备上启动服务端并打开配对入口，展示二维码或配对码（Android 客户端仅作为控制端）。
 3. **添加设备**：控制端进入「我的」，选择「扫码配对」「输入配对码」或「手动添加主机」。
 4. **开始远控**：配对完成后设备会出现在「我的设备」列表，进入设备详情页点击「进入桌面」即可连接。
 5. **自建中转（可选）**：跨网或严格 NAT 环境下，可在「云节点」中添加自建中转服务端，或保持 P2P 直连优先。

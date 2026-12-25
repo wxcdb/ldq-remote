@@ -75,10 +75,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
-import com.ldq.rdp.host.AndroidHostCoordinator
-import com.ldq.rdp.host.AndroidHostPreferences
-import com.ldq.rdp.host.AndroidHostQrGenerator
-import com.ldq.rdp.model.AndroidDeviceNameResolver
+import com.ldq.rdp.data.AppDevicePreferences
 import com.ldq.rdp.model.DeviceDisplayResolver
 import com.ldq.rdp.model.RelayPoolEntry
 import com.ldq.rdp.model.expandRelayPoolIds
@@ -101,10 +98,9 @@ import kotlinx.coroutines.withContext
 /* 添加设备：从原「添加设备」整页拆散后分别落在「我的」页的独立子页                                   */
 /*   - IosPairScanPage   扫码配对                                                              */
 /*   - IosPairPinPage    输入配对码                                                            */
-/*   - IosMyPairCodePage 本机配对码                                                            */
 /* ------------------------------------------------------------------------------------------ */
 
-private const val PAIR_HINT_TEXT = "正在进行 P2P 打洞穿透并协商双向加密配对..."
+private const val PAIR_HINT_TEXT = "正在进行 P2P 打洞穿透并建立加密配对..."
 
 /** 发起一次配对请求（QR 与配对码两种入口共用）。 */
 private suspend fun runPairRequest(
@@ -116,12 +112,8 @@ private suspend fun runPairRequest(
   relayPool: List<RelayPoolEntry> = emptyList(),
   selectedPoolIds: List<String> = emptyList(),
   peerHintIp: String = "",
-  allowPeerControlMe: Boolean = false,
 ): Result<PairHostResult> {
-  val hostSettings = AndroidHostPreferences.load(context)
-  val cleanName = hostSettings.deviceName.trim().ifBlank {
-    AndroidDeviceNameResolver.resolve(context)
-  }
+  val cleanName = AppDevicePreferences.loadDeviceName(context).trim()
   val detectedType = if (context.resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "mobile"
   val port = 34880
   val selectedRelays = expandRelayPoolIds(relayPool, selectedPoolIds)
@@ -135,9 +127,6 @@ private suspend fun runPairRequest(
     )
   }
   val combinedServer = if (qrUri.isNotBlank()) "" else combinedRelays.joinToString(",") { it.addr }
-  val hostScreen = DeviceDisplayResolver.detectRawPhysicalResolution(context)
-  val hostStateDir = File(context.filesDir, "ldq-host").absolutePath
-  val hostRelays = expandRelayPoolIds(relayPool, hostSettings.relayPoolIds).ifEmpty { combinedRelays }
   return withContext(Dispatchers.IO) {
     tunnelManager.pairHost(
       identityDir = identityDir,
@@ -149,12 +138,6 @@ private suspend fun runPairRequest(
       relayServers = combinedRelays,
       timeoutMs = 20_000,
       deviceType = detectedType,
-      allowPeerControlMe = allowPeerControlMe,
-      hostStateDir = hostStateDir,
-      hostName = hostSettings.deviceName.ifBlank { cleanName },
-      hostRelayServers = hostRelays,
-      hostScreenWidth = hostScreen.first,
-      hostScreenHeight = hostScreen.second,
       peerHintIps = splitManualPeerHintIps(peerHintIp),
     )
   }
@@ -261,7 +244,6 @@ fun IosPairScanPage(
       isPairing = false
       statusHint = null
       result.onSuccess { paired ->
-        AndroidHostCoordinator.refreshTrustedClients(context)
         onPaired(paired)
       }.onFailure { err ->
         errorText = err.message ?: "配对失败，请重试"
@@ -295,7 +277,7 @@ fun IosPairScanPage(
         if (rawUri.startsWith("ldq://pair", ignoreCase = true)) {
           submitQr(rawUri)
         } else {
-          errorText = "检测到非「LDQ远程」配对二维码，请扫描被控端「LDQ远程」上的二维码"
+          errorText = "检测到非「LDQ远程」配对二维码，请扫描对方屏幕上的配对二维码"
         }
       },
     )
@@ -317,7 +299,7 @@ fun IosPairScanPage(
         onClick = { if (!isPairing) onSwitchToPin() },
       )
     }
-    IosFootnote("配对成功后两端自动互加设备，配对码 2 分钟内有效。")
+    IosFootnote("配对成功后会将这台主机添加到设备列表，配对码 2 分钟内有效。")
   }
 }
 
@@ -342,7 +324,6 @@ fun IosPairPinPage(
 
   var pinCode by remember { mutableStateOf("") }
   var peerHintIp by remember { mutableStateOf("") }
-  var allowPeerControlMe by remember { mutableStateOf(false) }
   val selectedPoolIds = remember(defaultSelectedPoolIds, relayPool) {
     filterValidRelayPoolIds(defaultSelectedPoolIds, relayPool)
       .ifEmpty { relayPool.map { it.id } }
@@ -368,12 +349,10 @@ fun IosPairPinPage(
         relayPool = relayPool,
         selectedPoolIds = selectedPoolIds,
         peerHintIp = peerHintIp,
-        allowPeerControlMe = allowPeerControlMe,
       )
       isPairing = false
       statusHint = null
       result.onSuccess { paired ->
-        AndroidHostCoordinator.refreshTrustedClients(context)
         onPaired(paired)
       }.onFailure { err ->
         errorText = err.message ?: "配对失败，请重试"
@@ -431,16 +410,6 @@ fun IosPairPinPage(
     )
 
     IosCard {
-      IosSwitchRow(
-        title = "允许对方控制本机",
-        subtitle = "配对后可在设备详情中随时关闭",
-        checked = allowPeerControlMe,
-        enabled = !isPairing,
-        onCheckedChange = { allowPeerControlMe = it },
-      )
-    }
-
-    IosCard {
       IosRow(
         title = "跨网中转节点",
         subtitle = if (relayPool.isEmpty()) {
@@ -478,241 +447,7 @@ fun IosPairPinPage(
         onClick = { if (!isPairing) onSwitchToScan() },
       )
     }
-    IosFootnote("配对成功后两端自动互加设备，配对码 2 分钟内有效。")
-  }
-}
-
-/* ------------------------------------------------------------------------------------------ */
-/* 本机配对码                                                                                  */
-/* ------------------------------------------------------------------------------------------ */
-
-@Composable
-fun IosMyPairCodePage(
-  onBack: () -> Unit,
-  onInboundPaired: () -> Unit,
-) {
-  val context = LocalContext.current
-  val hostState by AndroidHostCoordinator.uiState.collectAsStateWithLifecycle()
-
-  var copiedMyPinFeedback by remember { mutableStateOf(false) }
-  var inboundPairedHandled by remember { mutableStateOf(false) }
-  var myCodeAutoStarted by remember { mutableStateOf(false) }
-  var sawActivePairing by remember { mutableStateOf(false) }
-
-  DisposableEffect(Unit) {
-    AndroidHostCoordinator.setUiScreenVisible(true)
-    onDispose { AndroidHostCoordinator.setUiScreenVisible(false) }
-  }
-
-  LaunchedEffect(
-    hostState.running,
-    hostState.starting,
-    hostState.pairing?.active,
-    hostState.pairing?.consumed,
-  ) {
-    val curPairing = hostState.pairing
-    if (curPairing?.active == true) {
-      sawActivePairing = true
-    }
-    if (!hostState.running && !hostState.starting && !myCodeAutoStarted) {
-      myCodeAutoStarted = true
-      AndroidHostCoordinator.startStandbyForPairingIfIdle(context)
-    } else if (
-      hostState.running &&
-      (curPairing == null || (!curPairing.active && (!curPairing.consumed || !sawActivePairing)))
-    ) {
-      AndroidHostCoordinator.startPairing()
-    }
-  }
-
-  LaunchedEffect(hostState.pairing?.consumed, sawActivePairing) {
-    if (sawActivePairing && hostState.pairing?.consumed == true && !inboundPairedHandled) {
-      inboundPairedHandled = true
-      onInboundPaired()
-    }
-  }
-
-  LaunchedEffect(copiedMyPinFeedback) {
-    if (copiedMyPinFeedback) {
-      delay(2000L)
-      copiedMyPinFeedback = false
-    }
-  }
-
-  fun copyPin(pin: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("ldq-pair-pin", pin))
-    copiedMyPinFeedback = true
-  }
-
-  IosPage(title = "本机配对码", onBack = onBack) {
-    val curPairing = hostState.pairing
-    when {
-      curPairing != null && curPairing.consumed -> {
-        IosCard {
-          Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Box(
-              modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Ios.green().copy(alpha = 0.12f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              IosIcon(IosGlyph.CHECK, Ios.green(), Modifier.size(19.dp), strokeWidth = 2.4f)
-            }
-            Column(
-              modifier = Modifier.weight(1f),
-              verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-              Text(
-                text = "配对成功",
-                style = MaterialTheme.typography.bodyLarge.copy(
-                  fontSize = 17.sp,
-                  fontWeight = FontWeight.SemiBold,
-                ),
-                color = TextPrimary,
-              )
-              Text(
-                text = "已授权「${curPairing.pairedDeviceName.ifBlank { "控制设备" }}」",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = Ios.secondaryLabel(),
-              )
-            }
-          }
-        }
-      }
-
-      !hostState.running -> {
-        IosCard {
-          Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
-              strokeWidth = 2.dp,
-              color = Ios.tint(),
-            )
-            Text(
-              text = hostState.lastError.ifBlank { "正在启动本机被控待机…" },
-              style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-              color = if (hostState.lastError.isNotBlank()) Ios.red() else TextPrimary,
-            )
-          }
-        }
-      }
-
-      curPairing == null -> {
-        IosCard {
-          Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
-              strokeWidth = 2.dp,
-              color = Ios.tint(),
-            )
-            Text(
-              text = "正在生成配对码…",
-              style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-              color = TextPrimary,
-            )
-          }
-        }
-      }
-
-      else -> {
-        val qrBitmap = remember(curPairing.uri) {
-          AndroidHostQrGenerator.generateBitmap(curPairing.uri, 512)?.asImageBitmap()
-        }
-        val pinDisplay = curPairing.formattedPinCode.ifBlank { curPairing.pinCode }
-        IosCard {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 18.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            if (qrBitmap != null) {
-              Box(
-                modifier = Modifier
-                  .size(212.dp)
-                  .clip(RoundedCornerShape(12.dp))
-                  .background(Color.White)
-                  .padding(10.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Image(
-                  bitmap = qrBitmap,
-                  contentDescription = "本机配对二维码",
-                  modifier = Modifier.fillMaxSize(),
-                )
-              }
-            }
-            Text(
-              text = pinDisplay,
-              style = MaterialTheme.typography.titleLarge.copy(
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp,
-              ),
-              fontFamily = FontFamily.Monospace,
-              color = TextPrimary,
-            )
-            Row(
-              modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(Ios.tint().copy(alpha = 0.12f))
-                .iosClickable { copyPin(curPairing.pinCode) }
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              IosIcon(
-                glyph = if (copiedMyPinFeedback) IosGlyph.CHECK else IosGlyph.KEYBOARD,
-                tint = Ios.tint(),
-                modifier = Modifier.size(14.dp),
-                strokeWidth = 2.0f,
-              )
-              Text(
-                text = if (copiedMyPinFeedback) "已复制" else "复制配对码",
-                style = MaterialTheme.typography.labelLarge.copy(
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.SemiBold,
-                ),
-                color = Ios.tint(),
-              )
-            }
-            Text(
-              text = "有效期 ${curPairing.remainingSec}s · 剩余尝试 " +
-                "${(curPairing.maxAttempts - curPairing.failedAttempts).coerceAtLeast(0)}/${curPairing.maxAttempts} 次",
-              style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-              color = Ios.tertiaryLabel(),
-            )
-          }
-        }
-
-        IosPrimaryButton(
-          text = "换一组配对码",
-          color = Ios.fill(),
-          contentColor = TextPrimary,
-          onClick = {
-            sawActivePairing = false
-            AndroidHostCoordinator.startPairing()
-          },
-        )
-      }
-    }
-
-    IosFootnote("让对方在「我的 → 扫码配对」对准这个二维码，或手动输入配对码。")
+    IosFootnote("配对成功后会将这台主机添加到设备列表，配对码 2 分钟内有效。")
   }
 }
 

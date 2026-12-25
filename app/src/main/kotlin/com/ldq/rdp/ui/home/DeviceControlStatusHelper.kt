@@ -1,6 +1,5 @@
 package com.ldq.rdp.ui.home
 
-import com.ldq.rdp.host.AndroidHostUiState
 import com.ldq.rdp.model.ConnectionProfile
 import com.ldq.rdp.model.SessionProtocol
 import com.ldq.rdp.model.TransportMode
@@ -20,16 +19,6 @@ internal data class ActiveSessionStatusBadge(
   val label: String,
   val tone: ActiveSessionTone,
 )
-
-internal fun shouldShowLocalControlledHomeCard(hostState: AndroidHostUiState): Boolean =
-  hostState.controllers.isNotEmpty() ||
-    hostState.streaming ||
-    hostState.awaitingConsentFrom.isNotBlank()
-
-internal fun hasHostSettingsAttention(hostState: AndroidHostUiState): Boolean =
-  hostState.autoDegradedFromControl ||
-    hostState.accessibilityNeedsRestart ||
-    hostState.lastError.isNotBlank()
 
 private fun resolveIpFamilySuffix(stats: ConnectionStats): String {
   val fam = stats.activeFamily.trim().lowercase(Locale.US)

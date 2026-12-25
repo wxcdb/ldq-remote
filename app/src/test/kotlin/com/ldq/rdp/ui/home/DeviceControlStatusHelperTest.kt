@@ -1,6 +1,5 @@
 package com.ldq.rdp.ui.home
 
-import com.ldq.rdp.host.AndroidHostUiState
 import com.ldq.rdp.model.ConnectionProfile
 import com.ldq.rdp.model.SessionProtocol
 import com.ldq.rdp.model.TransportMode
@@ -115,40 +114,6 @@ class DeviceControlStatusHelperTest {
 
     assertEquals(listOf(extCtrl), visibleControllersForHost(combined, fullFp, hasActiveSessionForHost = false))
     assertEquals(combined, visibleControllersForHost(combined, fullFp, hasActiveSessionForHost = true))
-  }
-
-  @Test
-  fun homeLocalControlledCardShowsOnlyDuringActiveControlOrConsent() {
-    assertFalse(shouldShowLocalControlledHomeCard(AndroidHostUiState()))
-    assertFalse(
-      shouldShowLocalControlledHomeCard(
-        AndroidHostUiState(running = true, standbyActive = true, starting = false),
-      ),
-    )
-    assertFalse(
-      shouldShowLocalControlledHomeCard(
-        AndroidHostUiState(running = true, hasMediaProjection = true, streaming = false),
-      ),
-    )
-    assertTrue(
-      shouldShowLocalControlledHomeCard(
-        AndroidHostUiState(
-          running = true,
-          controllers = listOf(RemoteControllerInfo(sessionId = "s1", clientFp = "11", deviceName = "Tab")),
-        ),
-      ),
-    )
-    assertTrue(shouldShowLocalControlledHomeCard(AndroidHostUiState(running = true, streaming = true)))
-    assertTrue(shouldShowLocalControlledHomeCard(AndroidHostUiState(awaitingConsentFrom = "HUAWEI")))
-
-    assertFalse(hasHostSettingsAttention(AndroidHostUiState(running = true, standbyActive = true)))
-    assertTrue(hasHostSettingsAttention(AndroidHostUiState(autoDegradedFromControl = true)))
-    assertTrue(
-      hasHostSettingsAttention(
-        AndroidHostUiState(accessibilitySettingEnabled = true, accessibilityReady = false),
-      ),
-    )
-    assertTrue(hasHostSettingsAttention(AndroidHostUiState(lastError = "权限失效")))
   }
 
   @Test

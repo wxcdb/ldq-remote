@@ -1493,34 +1493,12 @@ fun shouldShowAccessibilityRestrictedSettingsGuide(
   sdkInt: Int = Build.VERSION.SDK_INT,
 ): Boolean = !accessibilityEnabled && sdkInt >= Build.VERSION_CODES.TIRAMISU
 
-/** Opens system battery optimization exclusion settings, falling back to app details. */
-fun openBatteryOptimizationSettings(
-  context: Context,
-  onFallback: () -> Unit,
-) {
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-    val directIntent = Intent(
-      Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-      Uri.parse("package:${context.packageName}"),
-    )
-    if (runCatching { context.startActivity(directIntent); true }.getOrDefault(false)) {
-      return
-    }
-    val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    if (runCatching { context.startActivity(listIntent); true }.getOrDefault(false)) {
-      return
-    }
-  }
-  onFallback()
-}
-
 @Composable
 fun AccessibilityPermissionGuideDialog(
   onOpenAccessibilitySettings: () -> Unit,
   onOpenAppDetailsSettings: () -> Unit,
   onDismiss: () -> Unit,
   serviceNeedsRestart: Boolean = false,
-  onOpenBatteryOptimizationSettings: (() -> Unit)? = null,
 ) {
   IosDialogPage(
     onDismissRequest = onDismiss,
@@ -1544,7 +1522,7 @@ fun AccessibilityPermissionGuideDialog(
       ) {
         Text(
           text = if (serviceNeedsRestart) {
-            "系统后台省电策略曾强杀应用进程，导致无障碍开关虽仍显示开启，但系统服务绑定已断开（当前仅共享，无法远控）："
+            "系统后台省电策略曾强杀应用进程，导致无障碍开关虽仍显示开启，但系统服务绑定已断开（当前无法接管外接键盘快捷键）："
           } else {
             "通过安装包手动安装时，Android 13 及以上系统会默认锁定无障碍开关（显示“由受限设置控制”），可按以下步骤开启："
           },
@@ -1572,11 +1550,7 @@ fun AccessibilityPermissionGuideDialog(
               )
               AccessibilityGuideStepItem(
                 step = "3",
-                text = if (onOpenBatteryOptimizationSettings != null) {
-                  "建议点击下方「关闭电池优化（后台不受限制）」，避免待机或切换后台时被系统强杀导致再次掉线。"
-                } else {
-                  "建议点击「打开应用信息」→「电池」→ 设为「不受限制」，避免再次被系统强杀掉线。"
-                },
+                text = "若系统频繁强杀应用，建议点击「打开应用信息」→「电池」→ 设为「不受限制」。",
               )
             } else {
               AccessibilityGuideStepItem(
@@ -1596,7 +1570,7 @@ fun AccessibilityPermissionGuideDialog(
         }
         Text(
           text = if (serviceNeedsRestart) {
-            "提示：无障碍掉线期间被控端仍保持在线并可观看画面，重开开关并设好电池不受限制即可恢复远程控制。"
+            "提示：无障碍掉线期间外接键盘的系统快捷键暂不会透传到远程设备，重开开关后即可恢复。"
           } else {
             "提示：部分系统需先在第 1 步触发一次受限提示后，应用信息右上角「⋮」才会显示「允许受限设置」。"
           },
@@ -1627,23 +1601,6 @@ fun AccessibilityPermissionGuideDialog(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
-        }
-        if (onOpenBatteryOptimizationSettings != null) {
-          OutlinedButton(
-            onClick = onOpenBatteryOptimizationSettings,
-            modifier = Modifier.fillMaxWidth().height(40.dp),
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, HairlineBorder),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-          ) {
-            Text(
-              text = "关闭电池优化（后台不受限制）",
-              style = MaterialTheme.typography.labelMedium,
-              color = TextPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
         }
         OutlinedButton(
           onClick = onOpenAppDetailsSettings,

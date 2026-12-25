@@ -74,37 +74,4 @@ class RemoteTerminalParsingTest {
     assertTrue(res.resp.needsLogon)
     assertEquals("Administrator", res.resp.defaultUser)
   }
-
-  @Test
-  fun parsesIdleTerminalPermissionDefaultFalseOnTrustedClient() {
-    val list = TunnelClientManager.parseHostTrustedClients(
-      listOf(
-        mapOf(
-          "fingerprint" to "a".repeat(64),
-          "shortFingerprint" to "a".repeat(16),
-          "name" to "Phone",
-          "controlDenied" to false,
-          "idleAccessDenied" to false,
-        ),
-        mapOf(
-          "fingerprint" to "b".repeat(64),
-          "shortFingerprint" to "b".repeat(16),
-          "name" to "Laptop",
-          "controlDenied" to false,
-          "idleTerminalAllowed" to true,
-        ),
-        mapOf(
-          "fingerprint" to "c".repeat(64),
-          "shortFingerprint" to "c".repeat(16),
-          "name" to "Blocked",
-          "controlDenied" to true,
-          "idleTerminalAllowed" to true,
-        ),
-      ),
-    )
-    assertEquals(3, list.size)
-    assertFalse(list[0].idleTerminalAllowed)
-    assertTrue(list[1].idleTerminalAllowed)
-    assertFalse(list[2].idleTerminalAllowed)
-  }
 }

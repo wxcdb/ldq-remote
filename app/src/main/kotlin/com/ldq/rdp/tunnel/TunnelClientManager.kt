@@ -70,33 +70,10 @@ data class TunnelEndpointConfig(
   val portForwards: List<PortForwardRule> = emptyList(),
 )
 
-data class PairedPeerHostDescriptor(
-  val hostName: String = "",
-  val hostFingerprint: String = "",
-  val hostOs: String = "",
-  val deviceType: String = "",
-  val serverAddr: String = "",
-  val serverAddrs: List<String> = emptyList(),
-  val relayServers: List<RelayServerEntry> = emptyList(),
-  val room: String = "",
-  val token: String = "",
-  val serverToken: String = "",
-  val targetPort: Int = 3389,
-  val streamPort: Int = 34890,
-  val wallpaperBase64: String = "",
-  val wallpaperHash: String = "",
-  val screenWidth: Int = 0,
-  val screenHeight: Int = 0,
-  val videoEncoders: HostVideoEncoderCapabilities? = null,
-  val pairedAtMs: Long = 0L,
-  val overlayIps: List<String> = emptyList(),
-)
-
 data class PairHostResult(
   val hostName: String,
   val hostFingerprint: String,
   val hostClientFingerprint: String = "",
-  val allowPeerControlMe: Boolean = false,
   val localFingerprint: String,
   val serverHost: String,
   val serverPort: Int,
@@ -132,97 +109,8 @@ data class KickRemoteSessionResult(
   val controllers: List<RemoteControllerInfo> = emptyList(),
 )
 
-data class HostPendingUnpair(
-  val clientFingerprint: String,
-  val hostFingerprint: String = "",
-  val deviceName: String = "",
-  val unpairedAtMs: Long = 0L,
-)
-
 data class UnpairRemotePeerResult(
   val acked: Boolean = false,
-)
-
-data class HostStartConfig(
-  val stateDir: String,
-  val hostName: String = "",
-  val room: String = "",
-  val token: String = "",
-  val serverHost: String = "",
-  val serverPort: Int = 34880,
-  val relayServers: List<RelayServerEntry> = emptyList(),
-  val serverToken: String = "",
-  val streamTargetAddr: String,
-  val streamAuthToken: String = "",
-  val lanPairPort: Int = 0,
-  val screenWidth: Int = 0,
-  val screenHeight: Int = 0,
-  val onDemandStream: Boolean = false,
-  val registerIntervalSec: Int = 0,
-  val standbyRegisterIntervalSec: Int = 0,
-  val hostClientFingerprint: String = "",
-  val clientIdentityDir: String = "",
-  val disableOverlayDiscovery: Boolean = false,
-)
-
-data class HostStreamConsentEvent(
-  val type: String = "",
-  val reqId: Long = 0L,
-  val clientFp: String = "",
-  val clientName: String = "",
-  val deviceType: String = "",
-  val timeoutSec: Int = 45,
-  val reason: String = "",
-)
-
-data class HostStartResult(
-  val handle: Long,
-  val room: String,
-  val hostName: String,
-  val fingerprint: String,
-  val localPort: Int = 0,
-  val localPort6: Int = 0,
-  val lanPairPort: Int = 0,
-)
-
-data class HostPairingStatus(
-  val active: Boolean = false,
-  val consumed: Boolean = false,
-  val expired: Boolean = false,
-  val invalidReason: String = "",
-  val pinCode: String = "",
-  val formattedPinCode: String = "",
-  val uri: String = "",
-  val hostName: String = "",
-  val serverAddr: String = "",
-  val hostFingerprint: String = "",
-  val expiresAtUnixMs: Long = 0L,
-  val remainingSec: Int = 0,
-  val failedAttempts: Int = 0,
-  val maxAttempts: Int = 5,
-  val pairedDeviceName: String = "",
-  val pairedDeviceType: String = "",
-  val pairedFingerprint: String = "",
-  val pairedPeerHost: PairedPeerHostDescriptor? = null,
-  val pairedPeerAllowControl: Boolean = false,
-  val pairedPeerClientFingerprint: String = "",
-)
-
-data class HostTrustedClient(
-  val fingerprint: String,
-  val shortFingerprint: String = "",
-  val name: String = "",
-  val deviceType: String = "",
-  val effectiveDeviceType: String = "",
-  val pairedAtMs: Long = 0L,
-  val lastSeenMs: Long = 0L,
-  val source: String = "",
-  val controlDenied: Boolean = false,
-  val idleAccessDenied: Boolean = false,
-  val idleTerminalAllowed: Boolean = false,
-  val peerHostFingerprint: String = "",
-  val punchStrength: String = "",
-  val punchStrengthUpdatedAtMs: Long = 0L,
 )
 
 data class RemoteTerminalShellOption(
@@ -282,34 +170,6 @@ data class RemoteTerminalEvent(
   val title: String = "",
   val exitCode: Int = 0,
   val error: String = "",
-)
-
-data class HostStatusSnapshot(
-  val running: Boolean = false,
-  val room: String = "",
-  val hostName: String = "",
-  val fingerprint: String = "",
-  val localPort: Int = 0,
-  val localPort6: Int = 0,
-  val lanPairPort: Int = 0,
-  val controllers: List<RemoteControllerInfo> = emptyList(),
-  val activeServiceConnCount: Int = 0,
-  val pairing: HostPairingStatus? = null,
-  val trustedClients: List<HostTrustedClient> = emptyList(),
-  val pendingUnpairs: List<HostPendingUnpair> = emptyList(),
-  val error: String = "",
-)
-
-data class HostClientActionResult(
-  val changed: Boolean = false,
-  val trustedClients: List<HostTrustedClient> = emptyList(),
-  val pendingUnpairs: List<HostPendingUnpair> = emptyList(),
-)
-
-data class HostIdentityConfig(
-  val fingerprint: String = "",
-  val room: String = "",
-  val token: String = "",
 )
 
 data class ReadySharedRoomInfo(
@@ -488,47 +348,6 @@ interface TunnelBridge {
   fun syncPunchStrengthJson(requestJson: String): String =
     """{"ok":false,"error":"bridge does not support signaling policy sync"}"""
 
-  fun startHostJson(configJson: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun stopHost(handle: Long) = Unit
-
-  fun getHostStatusJson(handle: Long): String =
-    """{"ok":false,"running":false,"error":"bridge does not support android host"}"""
-
-  fun hostStartPairingJson(handle: Long): String =
-    """{"ok":false,"error":"bridge does not support android host pairing"}"""
-
-  fun hostCancelPairingJson(handle: Long): String =
-    """{"ok":false,"error":"bridge does not support android host pairing"}"""
-
-  fun hostUnpinClientJson(handle: Long, fp: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostUnpinClientPassiveJson(handle: Long, fp: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostRenameClientJson(handle: Long, fp: String, name: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientControlJson(handle: Long, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientControlOfflineJson(stateDir: String, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientIdleAccessJson(handle: Long, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientIdleAccessOfflineJson(stateDir: String, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
   fun terminalListJson(handle: Long): String =
     """{"ok":false,"error":"bridge does not support terminal"}"""
 
@@ -553,50 +372,6 @@ interface TunnelBridge {
 
   fun terminalClose(termHandle: Long, kill: Boolean) {}
 
-  fun hostUnpinClientOfflineJson(stateDir: String, fp: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostUnpinClientPassiveOfflineJson(stateDir: String, fp: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostAckPendingUnpairsJson(handle: Long, stateDir: String, fpsJson: String, maxUnpairedAtMs: Long): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostRenameClientOfflineJson(stateDir: String, fp: String, name: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostListTrustedClientsJson(stateDir: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostKickControllerJson(handle: Long, sessionId: String): String =
-    """{"ok":false,"error":"bridge does not support android host"}"""
-
-  fun hostInvalidateWallpaper(handle: Long) = Unit
-
-  fun hostUpdateScreenSize(handle: Long, width: Int, height: Int) = Unit
-
-  fun hostUpdateRelayServersJson(handle: Long, relayServersJson: String): String =
-    """{"ok":false,"error":"bridge does not support relay hot update"}"""
-
-  fun pollHostStreamRequestJson(handle: Long, timeoutMs: Int): String =
-    """{"ok":false,"error":"bridge does not support on-demand stream consent"}"""
-
-  fun hostRespondStreamRequestJson(
-    handle: Long,
-    reqId: Long,
-    accept: Boolean,
-    reason: String,
-    targetAddr: String,
-    authToken: String,
-  ): String = """{"ok":false,"error":"bridge does not support on-demand stream consent"}"""
-
-  fun hostSetStreamTarget(handle: Long, targetAddr: String, authToken: String) = Unit
-
-  fun hostGetConfigJson(stateDir: String, hostName: String): String =
-    """{"ok":false,"error":"bridge does not support host config"}"""
-
-  fun hostSaveConfigJson(requestJson: String): String =
-    """{"ok":false,"error":"bridge does not support host config"}"""
 }
 
 object JniTunnelBridge : TunnelBridge {
@@ -678,88 +453,6 @@ object JniTunnelBridge : TunnelBridge {
     """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "通过信令同步打洞能力失败")}}"""
   }
 
-  override fun startHostJson(configJson: String): String = runCatching {
-    NativeTunnel.nativeStartHostJson(configJson)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "启动被控端隧道失败")}}"""
-  }
-
-  override fun stopHost(handle: Long) {
-    runCatching { NativeTunnel.nativeStopHost(handle) }
-  }
-
-  override fun getHostStatusJson(handle: Long): String = runCatching {
-    NativeTunnel.nativeGetHostStatusJson(handle)
-  }.getOrElse { err ->
-    """{"ok":false,"running":false,"error":${TunnelClientManager.quoteJson(err.message ?: "获取被控端状态失败")}}"""
-  }
-
-  override fun hostStartPairingJson(handle: Long): String = runCatching {
-    NativeTunnel.nativeHostStartPairingJson(handle)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "开启配对失败")}}"""
-  }
-
-  override fun hostCancelPairingJson(handle: Long): String = runCatching {
-    NativeTunnel.nativeHostCancelPairingJson(handle)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "取消配对失败")}}"""
-  }
-
-  override fun hostUnpinClientJson(handle: Long, fp: String): String = runCatching {
-    NativeTunnel.nativeHostUnpinClientJson(handle, fp)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "移除信任设备失败")}}"""
-  }
-
-  override fun hostUnpinClientPassiveJson(handle: Long, fp: String): String = runCatching {
-    NativeTunnel.nativeHostUnpinClientPassiveJson(handle, fp)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "移除信任设备失败")}}"""
-  }
-
-  override fun hostRenameClientJson(handle: Long, fp: String, name: String): String = runCatching {
-    NativeTunnel.nativeHostRenameClientJson(handle, fp, name)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "重命名信任设备失败")}}"""
-  }
-
-  override fun hostSetClientControlJson(handle: Long, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientControlJson(handle, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改设备权限失败")}}"""
-  }
-
-  override fun hostSetClientControlOfflineJson(stateDir: String, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientControlOfflineJson(stateDir, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改设备权限失败")}}"""
-  }
-
-  override fun hostSetClientIdleAccessJson(handle: Long, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientIdleAccessJson(handle, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改设备权限失败")}}"""
-  }
-
-  override fun hostSetClientIdleAccessOfflineJson(stateDir: String, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientIdleAccessOfflineJson(stateDir, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改设备权限失败")}}"""
-  }
-
-  override fun hostSetClientIdleTerminalJson(handle: Long, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientIdleTerminalJson(handle, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改终端权限失败")}}"""
-  }
-
-  override fun hostSetClientIdleTerminalOfflineJson(stateDir: String, fp: String, allowed: Boolean): String = runCatching {
-    NativeTunnel.nativeHostSetClientIdleTerminalOfflineJson(stateDir, fp, allowed)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "修改终端权限失败")}}"""
-  }
-
   override fun terminalListJson(handle: Long): String = runCatching {
     NativeTunnel.nativeTerminalListJson(handle)
   }.getOrElse { err ->
@@ -808,90 +501,6 @@ object JniTunnelBridge : TunnelBridge {
     runCatching { NativeTunnel.nativeTerminalClose(termHandle, kill) }
   }
 
-  override fun hostUnpinClientOfflineJson(stateDir: String, fp: String): String = runCatching {
-    NativeTunnel.nativeHostUnpinClientOfflineJson(stateDir, fp)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "移除信任设备失败")}}"""
-  }
-
-  override fun hostUnpinClientPassiveOfflineJson(stateDir: String, fp: String): String = runCatching {
-    NativeTunnel.nativeHostUnpinClientPassiveOfflineJson(stateDir, fp)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "移除信任设备失败")}}"""
-  }
-
-  override fun hostAckPendingUnpairsJson(handle: Long, stateDir: String, fpsJson: String, maxUnpairedAtMs: Long): String = runCatching {
-    NativeTunnel.nativeHostAckPendingUnpairsJson(handle, stateDir, fpsJson, maxUnpairedAtMs)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "确认待同步解绑失败")}}"""
-  }
-
-  override fun hostRenameClientOfflineJson(stateDir: String, fp: String, name: String): String = runCatching {
-    NativeTunnel.nativeHostRenameClientOfflineJson(stateDir, fp, name)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "重命名信任设备失败")}}"""
-  }
-
-  override fun hostListTrustedClientsJson(stateDir: String): String = runCatching {
-    NativeTunnel.nativeHostListTrustedClientsJson(stateDir)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "读取授权列表失败")}}"""
-  }
-
-  override fun hostKickControllerJson(handle: Long, sessionId: String): String = runCatching {
-    NativeTunnel.nativeHostKickControllerJson(handle, sessionId)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "断开控制端失败")}}"""
-  }
-
-  override fun hostInvalidateWallpaper(handle: Long) {
-    runCatching { NativeTunnel.nativeHostInvalidateWallpaper(handle) }
-  }
-
-  override fun hostUpdateScreenSize(handle: Long, width: Int, height: Int) {
-    runCatching { NativeTunnel.nativeHostUpdateScreenSize(handle, width, height) }
-  }
-
-  override fun hostUpdateRelayServersJson(handle: Long, relayServersJson: String): String = runCatching {
-    NativeTunnel.nativeHostUpdateRelayServersJson(handle, relayServersJson)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "热更新节点列表失败")}}"""
-  }
-
-  override fun pollHostStreamRequestJson(handle: Long, timeoutMs: Int): String = runCatching {
-    NativeTunnel.nativePollHostStreamRequestJson(handle, timeoutMs)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "轮询流授权请求失败")}}"""
-  }
-
-  override fun hostRespondStreamRequestJson(
-    handle: Long,
-    reqId: Long,
-    accept: Boolean,
-    reason: String,
-    targetAddr: String,
-    authToken: String,
-  ): String = runCatching {
-    NativeTunnel.nativeHostRespondStreamRequestJson(handle, reqId, accept, reason, targetAddr, authToken)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "响应流授权请求失败")}}"""
-  }
-
-  override fun hostSetStreamTarget(handle: Long, targetAddr: String, authToken: String) {
-    runCatching { NativeTunnel.nativeHostSetStreamTarget(handle, targetAddr, authToken) }
-  }
-
-  override fun hostGetConfigJson(stateDir: String, hostName: String): String = runCatching {
-    NativeTunnel.nativeHostGetConfigJson(stateDir, hostName)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "读取被控配置失败")}}"""
-  }
-
-  override fun hostSaveConfigJson(requestJson: String): String = runCatching {
-    NativeTunnel.nativeHostSaveConfigJson(requestJson)
-  }.getOrElse { err ->
-    """{"ok":false,"error":${TunnelClientManager.quoteJson(err.message ?: "保存被控配置失败")}}"""
-  }
 }
 
 class TunnelClientManager(
@@ -926,17 +535,6 @@ class TunnelClientManager(
     serverToken: String = "",
     timeoutMs: Int = 20000,
     deviceType: String = "mobile",
-    allowPeerControlMe: Boolean = false,
-    hostStateDir: String = "",
-    hostName: String = "",
-    hostRoom: String = "",
-    hostToken: String = "",
-    hostServerHost: String = "",
-    hostServerPort: Int = 34880,
-    hostRelayServers: List<RelayServerEntry> = emptyList(),
-    hostServerToken: String = "",
-    hostScreenWidth: Int = 0,
-    hostScreenHeight: Int = 0,
     peerHintIps: List<String> = emptyList(),
   ): Result<PairHostResult> {
     if (!bridge.isAvailable()) {
@@ -956,17 +554,6 @@ class TunnelClientManager(
       serverToken = serverToken,
       timeoutMs = timeoutMs,
       deviceType = deviceType,
-      allowPeerControlMe = allowPeerControlMe,
-      hostStateDir = hostStateDir,
-      hostName = hostName,
-      hostRoom = hostRoom,
-      hostToken = hostToken,
-      hostServerHost = hostServerHost,
-      hostServerPort = hostServerPort,
-      hostRelayServers = hostRelayServers,
-      hostServerToken = hostServerToken,
-      hostScreenWidth = hostScreenWidth,
-      hostScreenHeight = hostScreenHeight,
       peerHintIps = peerHintIps,
       disableOverlayDiscovery = !ovEnabled,
     )
@@ -1455,7 +1042,6 @@ class TunnelClientManager(
   fun unpairRemotePeer(
     profile: ConnectionProfile,
     identityDir: String,
-    localHostFingerprint: String = "",
     deviceName: String = defaultAndroidDeviceName(),
     unpairedAtMs: Long = System.currentTimeMillis(),
     timeoutMs: Int = 2200,
@@ -1471,7 +1057,6 @@ class TunnelClientManager(
     }
     val reqJson = buildUnpairRemotePeerJson(
       endpoint = endpoint,
-      localHostFingerprint = localHostFingerprint,
       deviceName = deviceName,
       unpairedAtMs = unpairedAtMs,
       timeoutMs = timeoutMs,
@@ -1529,102 +1114,6 @@ class TunnelClientManager(
       return Result.failure(IllegalStateException("当前会话句柄无效"))
     }
     return parseWallpaperResponse(bridge.fetchSessionWallpaperJson(handle, knownHash))
-  }
-
-  fun startHost(config: HostStartConfig): Result<HostStartResult> {
-    if (!bridge.isAvailable()) {
-      return Result.failure(
-        IllegalStateException("P2P 隧道原生库加载失败: ${bridge.getLoadError() ?: "未找到 libldqtunnel.so"}")
-      )
-    }
-    syncWifiNetworkHint()
-    val ovEnabled = runCatching { overlayDiscoveryEnabledProvider() }.getOrDefault(true)
-    val effCfg = if (!ovEnabled) config.copy(disableOverlayDiscovery = true) else config
-    return parseStartHostResponse(bridge.startHostJson(buildStartHostJson(effCfg)))
-  }
-
-  fun stopHost(handle: Long) {
-    if (handle > 0L && bridge.isAvailable()) {
-      bridge.stopHost(handle)
-    }
-  }
-
-  fun getHostStatus(handle: Long): Result<HostStatusSnapshot> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("被控端未启动"))
-    }
-    return parseHostStatusResponse(bridge.getHostStatusJson(handle))
-  }
-
-  fun hostStartPairing(handle: Long): Result<HostPairingStatus> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostPairingResponse(bridge.hostStartPairingJson(handle), "开启配对失败")
-  }
-
-  fun hostCancelPairing(handle: Long): Result<HostPairingStatus> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostPairingResponse(bridge.hostCancelPairingJson(handle), "取消配对失败")
-  }
-
-  fun hostUnpinClient(handle: Long, fp: String, passive: Boolean = false): Result<HostClientActionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    val raw = if (passive) bridge.hostUnpinClientPassiveJson(handle, fp) else bridge.hostUnpinClientJson(handle, fp)
-    return parseHostClientActionResponse(raw, "移除设备失败")
-  }
-
-  fun hostRenameClient(handle: Long, fp: String, name: String): Result<HostClientActionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostClientActionResponse(bridge.hostRenameClientJson(handle, fp, name), "重命名设备失败")
-  }
-
-  fun hostSetClientControl(handle: Long, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientControlJson(handle, fp, allowed), "更新控制权限失败")
-  }
-
-  fun hostSetClientControlOffline(stateDir: String, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientControlOfflineJson(stateDir, fp, allowed), "更新控制权限失败")
-  }
-
-  fun hostSetClientIdleAccess(handle: Long, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientIdleAccessJson(handle, fp, allowed), "更新文件与端口权限失败")
-  }
-
-  fun hostSetClientIdleAccessOffline(stateDir: String, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientIdleAccessOfflineJson(stateDir, fp, allowed), "更新文件与端口权限失败")
-  }
-
-  fun hostSetClientIdleTerminal(handle: Long, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientIdleTerminalJson(handle, fp, allowed), "更新远程终端权限失败")
-  }
-
-  fun hostSetClientIdleTerminalOffline(stateDir: String, fp: String, allowed: Boolean): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostClientActionResponse(bridge.hostSetClientIdleTerminalOfflineJson(stateDir, fp, allowed), "更新远程终端权限失败")
   }
 
   fun terminalList(tunnelHandle: Long): RemoteTerminalOpenResponse {
@@ -1718,135 +1207,6 @@ class TunnelClientManager(
   fun terminalClose(termHandle: Long, kill: Boolean) {
     if (termHandle <= 0L || !bridge.isAvailable()) return
     bridge.terminalClose(termHandle, kill)
-  }
-
-  fun hostUnpinClientOffline(stateDir: String, fp: String, passive: Boolean = false): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    val raw = if (passive) {
-      bridge.hostUnpinClientPassiveOfflineJson(stateDir, fp)
-    } else {
-      bridge.hostUnpinClientOfflineJson(stateDir, fp)
-    }
-    return parseHostClientActionResponse(raw, "移除设备失败")
-  }
-
-  fun hostAckPendingUnpairs(
-    handle: Long,
-    stateDir: String,
-    fingerprints: List<String>,
-    maxUnpairedAtMs: Long,
-  ): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || fingerprints.isEmpty()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    val fpsJson = buildString { appendStringArrayJson(this, fingerprints) }
-    val raw = bridge.hostAckPendingUnpairsJson(handle, stateDir, fpsJson, maxUnpairedAtMs)
-    return parseHostClientActionResponse(raw, "确认待同步解绑失败")
-  }
-
-  fun hostRenameClientOffline(stateDir: String, fp: String, name: String): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostClientActionResponse(bridge.hostRenameClientOfflineJson(stateDir, fp, name), "重命名设备失败")
-  }
-
-  fun hostListTrustedClients(stateDir: String): Result<HostClientActionResult> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostClientActionResponse(bridge.hostListTrustedClientsJson(stateDir), "读取已授权列表失败")
-  }
-
-  fun hostKickController(handle: Long, sessionId: String): Result<KickRemoteSessionResult> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("请先启动被控端服务"))
-    }
-    return parseKickRemoteSessionResponse(bridge.hostKickControllerJson(handle, sessionId))
-  }
-
-  fun hostInvalidateWallpaper(handle: Long) {
-    if (handle > 0L && bridge.isAvailable()) {
-      bridge.hostInvalidateWallpaper(handle)
-    }
-  }
-
-  fun hostUpdateScreenSize(handle: Long, width: Int, height: Int) {
-    if (handle > 0L && width > 0 && height > 0 && bridge.isAvailable()) {
-      bridge.hostUpdateScreenSize(handle, width, height)
-    }
-  }
-
-  fun hostUpdateRelayServers(handle: Long, relayServers: List<RelayServerEntry>): Result<Boolean> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("被控端未启动"))
-    }
-    val clean = normalizeRelayServerEntries(relayServers)
-    if (clean.isEmpty()) {
-      return Result.failure(IllegalArgumentException("中转节点列表不能为空"))
-    }
-    val payload = buildString {
-      appendRelayServersArrayJson(this, clean)
-    }
-    val resp = parseJsonObject(bridge.hostUpdateRelayServersJson(handle, payload))
-    val ok = resp["ok"] as? Boolean ?: false
-    if (!ok) {
-      val err = (resp["error"] as? String)?.ifBlank { "热更新节点列表失败" } ?: "热更新节点列表失败"
-      return Result.failure(IllegalStateException(err))
-    }
-    val changed = resp["changed"] as? Boolean ?: false
-    return Result.success(changed)
-  }
-
-  fun pollHostStreamRequest(handle: Long, timeoutMs: Int = 1500): Result<HostStreamConsentEvent?> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("被控端未启动"))
-    }
-    return parseHostStreamConsentPollResponse(bridge.pollHostStreamRequestJson(handle, timeoutMs))
-  }
-
-  fun respondHostStreamRequest(
-    handle: Long,
-    reqId: Long,
-    accept: Boolean,
-    reason: String = "",
-    streamTargetAddr: String = "",
-    streamAuthToken: String = "",
-  ): Result<Boolean> {
-    if (handle <= 0L || !bridge.isAvailable()) {
-      return Result.failure(IllegalStateException("被控端未启动"))
-    }
-    return parseHostStreamConsentRespondResponse(
-      bridge.hostRespondStreamRequestJson(handle, reqId, accept, reason, streamTargetAddr, streamAuthToken),
-    )
-  }
-
-  fun getHostConfig(stateDir: String, hostName: String): Result<HostIdentityConfig> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    return parseHostConfigResponse(bridge.hostGetConfigJson(stateDir, hostName), "读取本机被控配置失败")
-  }
-
-  fun saveHostConfig(
-    stateDir: String,
-    hostName: String,
-    room: String,
-    token: String,
-  ): Result<HostIdentityConfig> {
-    if (!bridge.isAvailable() || stateDir.isBlank()) {
-      return Result.failure(IllegalStateException("原生隧道库不可用"))
-    }
-    val req = buildHostConfigSaveJson(stateDir = stateDir, hostName = hostName, room = room, token = token)
-    return parseHostConfigResponse(bridge.hostSaveConfigJson(req), "保存本机被控配置失败")
-  }
-
-  fun hostSetStreamTarget(handle: Long, streamTargetAddr: String, streamAuthToken: String = "") {
-    if (handle > 0L && bridge.isAvailable()) {
-      bridge.hostSetStreamTarget(handle, streamTargetAddr, streamAuthToken)
-    }
   }
 
   companion object {
@@ -2306,17 +1666,12 @@ class TunnelClientManager(
 
     fun buildUnpairRemotePeerJson(
       endpoint: TunnelEndpointConfig,
-      localHostFingerprint: String = "",
       deviceName: String = defaultAndroidDeviceName(),
       unpairedAtMs: Long = System.currentTimeMillis(),
       timeoutMs: Int = 2200,
     ): String = buildString {
       append('{')
       appendEndpointControlFields(this, endpoint, deviceName, timeoutMs)
-      val normHost = localHostFingerprint.trim()
-      if (normHost.length == 64) {
-        append(",\"localHostFingerprint\":").append(quoteJson(normHost))
-      }
       if (unpairedAtMs > 0L) {
         append(",\"unpairedAtMs\":").append(unpairedAtMs)
       }
@@ -2397,27 +1752,12 @@ class TunnelClientManager(
       serverToken: String = "",
       timeoutMs: Int = 20000,
       deviceType: String = "mobile",
-      allowPeerControlMe: Boolean = false,
-      hostStateDir: String = "",
-      hostName: String = "",
-      hostRoom: String = "",
-      hostToken: String = "",
-      hostServerHost: String = "",
-      hostServerPort: Int = 34880,
-      hostRelayServers: List<RelayServerEntry> = emptyList(),
-      hostServerToken: String = "",
-      hostScreenWidth: Int = 0,
-      hostScreenHeight: Int = 0,
       peerHintIps: List<String> = emptyList(),
       disableOverlayDiscovery: Boolean = false,
     ): String = buildString {
       val normRelays = normalizeRelayServerEntries(relayServers)
       val effServerHost = serverHost.trim().ifBlank {
         normRelays.joinToString(",") { it.addr }
-      }
-      val normHostRelays = normalizeRelayServerEntries(hostRelayServers)
-      val effHostServer = hostServerHost.trim().ifBlank {
-        normHostRelays.joinToString(",") { it.addr }
       }
       append('{')
       append("\"identityDir\":").append(quoteJson(identityDir)).append(',')
@@ -2442,36 +1782,6 @@ class TunnelClientManager(
       if (effServerHost.isNotBlank()) {
         append(",\"serverHost\":").append(quoteJson(effServerHost))
         append(",\"serverPort\":").append(serverPort.coerceIn(1, 65535))
-      }
-      if (allowPeerControlMe) {
-        append(",\"allowPeerControlMe\":true")
-      }
-      if (hostStateDir.isNotBlank()) {
-        append(",\"hostStateDir\":").append(quoteJson(hostStateDir))
-      }
-      if (hostName.isNotBlank()) {
-        append(",\"hostName\":").append(quoteJson(hostName.trim()))
-      }
-      if (hostRoom.isNotBlank()) {
-        append(",\"hostRoom\":").append(quoteJson(hostRoom.trim()))
-      }
-      if (hostToken.isNotBlank()) {
-        append(",\"hostToken\":").append(quoteJson(hostToken))
-      }
-      if (normHostRelays.isNotEmpty()) {
-        append(",\"hostRelayServers\":")
-        appendRelayServersArrayJson(this, normHostRelays)
-      }
-      if (hostServerToken.isNotBlank()) {
-        append(",\"hostServerToken\":").append(quoteJson(hostServerToken))
-      }
-      if (effHostServer.isNotBlank()) {
-        append(",\"hostServerHost\":").append(quoteJson(effHostServer))
-        append(",\"hostServerPort\":").append(hostServerPort.coerceIn(1, 65535))
-      }
-      if (hostScreenWidth > 0 && hostScreenHeight > 0) {
-        append(",\"hostScreenWidth\":").append(hostScreenWidth)
-        append(",\"hostScreenHeight\":").append(hostScreenHeight)
       }
       val cleanPeerHints = peerHintIps.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4)
       if (cleanPeerHints.isNotEmpty()) {
@@ -2500,7 +1810,6 @@ class TunnelClientManager(
         hostName = rawObj["hostName"]?.toString().orEmpty().trim(),
         hostFingerprint = hostFingerprint,
         hostClientFingerprint = rawObj["hostClientFingerprint"]?.toString().orEmpty().trim(),
-        allowPeerControlMe = asJsonBool(rawObj["allowPeerControlMe"]),
         localFingerprint = rawObj["localFingerprint"]?.toString().orEmpty().trim(),
         serverHost = rawObj["serverHost"]?.toString().orEmpty().trim(),
         serverPort = rawObj["serverPort"]?.toString()?.toIntOrNull()?.coerceIn(1, 65535) ?: 34880,
@@ -2785,162 +2094,6 @@ class TunnelClientManager(
       map["fingerprint"]?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("指纹为空")
     }
 
-    fun buildStartHostJson(cfg: HostStartConfig): String = buildString {
-      val normRelays = normalizeRelayServerEntries(cfg.relayServers)
-      val effServerHost = cfg.serverHost.trim().ifBlank { normRelays.joinToString(",") { it.addr } }
-      append('{')
-      append("\"stateDir\":").append(quoteJson(cfg.stateDir)).append(',')
-      if (cfg.hostName.isNotBlank()) {
-        append("\"hostName\":").append(quoteJson(cfg.hostName.trim())).append(',')
-      }
-      if (cfg.room.isNotBlank()) {
-        append("\"room\":").append(quoteJson(cfg.room.trim())).append(',')
-      }
-      if (cfg.token.isNotBlank()) {
-        append("\"token\":").append(quoteJson(cfg.token)).append(',')
-      }
-      if (effServerHost.isNotBlank()) {
-        append("\"serverHost\":").append(quoteJson(effServerHost)).append(',')
-        append("\"serverPort\":").append(cfg.serverPort.coerceIn(1, 65535)).append(',')
-      }
-      if (normRelays.isNotEmpty()) {
-        append("\"relayServers\":")
-        appendRelayServersArrayJson(this, normRelays)
-        append(',')
-      }
-      if (cfg.serverToken.isNotBlank()) {
-        append("\"serverToken\":").append(quoteJson(cfg.serverToken)).append(',')
-      }
-      if (cfg.streamAuthToken.isNotBlank()) {
-        append("\"streamAuthToken\":").append(quoteJson(cfg.streamAuthToken)).append(',')
-      }
-      append("\"lanPairPort\":").append(cfg.lanPairPort).append(',')
-      if (cfg.screenWidth > 0 && cfg.screenHeight > 0) {
-        append("\"screenWidth\":").append(cfg.screenWidth).append(',')
-        append("\"screenHeight\":").append(cfg.screenHeight).append(',')
-      }
-      if (cfg.onDemandStream) {
-        append("\"onDemandStream\":true,")
-      }
-      if (cfg.registerIntervalSec > 0) {
-        append("\"registerIntervalSec\":").append(cfg.registerIntervalSec).append(',')
-      }
-      if (cfg.standbyRegisterIntervalSec > 0) {
-        append("\"standbyRegisterIntervalSec\":").append(cfg.standbyRegisterIntervalSec).append(',')
-      }
-      if (cfg.hostClientFingerprint.isNotBlank()) {
-        append("\"hostClientFingerprint\":").append(quoteJson(cfg.hostClientFingerprint.trim())).append(',')
-      }
-      if (cfg.clientIdentityDir.isNotBlank()) {
-        append("\"clientIdentityDir\":").append(quoteJson(cfg.clientIdentityDir)).append(',')
-      }
-      if (cfg.disableOverlayDiscovery) {
-        append("\"disableOverlayDiscovery\":true,")
-      }
-      append("\"streamTargetAddr\":").append(quoteJson(cfg.streamTargetAddr))
-      append('}')
-    }
-
-    fun parseStartHostResponse(rawJson: String): Result<HostStartResult> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { "启动被控端失败" })
-      }
-      HostStartResult(
-        handle = asJsonLong(obj["handle"]).takeIf { it > 0L } ?: throw IllegalStateException("无效被控端句柄"),
-        room = asJsonString(obj["room"]),
-        hostName = asJsonString(obj["hostName"]),
-        fingerprint = asJsonString(obj["fingerprint"]),
-        localPort = asJsonInt(obj["localPort"]),
-        localPort6 = asJsonInt(obj["localPort6"]),
-        lanPairPort = asJsonInt(obj["lanPairPort"]),
-      )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    internal fun parsePairedPeerHostDescriptor(raw: Any?): PairedPeerHostDescriptor? {
-      val m = raw as? Map<String, Any?> ?: return null
-      val hostFP = asJsonString(m["hostFingerprint"]).trim()
-      val room = asJsonString(m["room"]).trim()
-      val token = asJsonString(m["token"])
-      if (hostFP.length != 64 || room.isBlank() || token.isBlank()) {
-        return null
-      }
-      return PairedPeerHostDescriptor(
-        hostName = asJsonString(m["hostName"]).trim(),
-        hostFingerprint = hostFP,
-        hostOs = normalizeHostOs(asJsonString(m["hostOs"])),
-        deviceType = asJsonString(m["deviceType"]).trim(),
-        serverAddr = asJsonString(m["serverAddr"]).trim(),
-        serverAddrs = parseJsonStringList(m["serverAddrs"]),
-        relayServers = parseRelayServerEntries(m["relayServers"]),
-        room = room,
-        token = token,
-        serverToken = asJsonString(m["serverToken"]),
-        targetPort = asJsonInt(m["targetPort"]).takeIf { it in 1..65535 } ?: 3389,
-        streamPort = asJsonInt(m["streamPort"]).takeIf { it in 1..65535 } ?: 34890,
-        wallpaperBase64 = asJsonString(m["wallpaperBase64"]),
-        wallpaperHash = asJsonString(m["wallpaperHash"]).trim(),
-        screenWidth = asJsonInt(m["screenWidth"]).coerceAtLeast(0),
-        screenHeight = asJsonInt(m["screenHeight"]).coerceAtLeast(0),
-        pairedAtMs = asJsonLong(m["pairedAtMs"]).coerceAtLeast(0L),
-      )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    internal fun parseHostPairingStatus(raw: Any?): HostPairingStatus? {
-      val m = raw as? Map<String, Any?> ?: return null
-      return HostPairingStatus(
-        active = asJsonBool(m["active"]),
-        consumed = asJsonBool(m["consumed"]),
-        expired = asJsonBool(m["expired"]),
-        invalidReason = asJsonString(m["invalidReason"]),
-        pinCode = asJsonString(m["pinCode"]),
-        formattedPinCode = asJsonString(m["formattedPinCode"]),
-        uri = asJsonString(m["uri"]),
-        hostName = asJsonString(m["hostName"]),
-        serverAddr = asJsonString(m["serverAddr"]),
-        hostFingerprint = asJsonString(m["hostFingerprint"]),
-        expiresAtUnixMs = asJsonLong(m["expiresAtUnixMs"]),
-        remainingSec = asJsonInt(m["remainingSec"]),
-        failedAttempts = asJsonInt(m["failedAttempts"]),
-        maxAttempts = asJsonInt(m["maxAttempts"]).takeIf { it > 0 } ?: 5,
-        pairedDeviceName = asJsonString(m["pairedDeviceName"]),
-        pairedDeviceType = asJsonString(m["pairedDeviceType"]),
-        pairedFingerprint = asJsonString(m["pairedFingerprint"]),
-        pairedPeerHost = parsePairedPeerHostDescriptor(m["pairedPeerHost"]),
-        pairedPeerAllowControl = asJsonBool(m["pairedPeerAllowControl"]),
-        pairedPeerClientFingerprint = asJsonString(m["pairedPeerClientFingerprint"]).trim(),
-      )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    internal fun parseHostTrustedClients(raw: Any?): List<HostTrustedClient> {
-      val list = raw as? List<*> ?: return emptyList()
-      return list.mapNotNull { item ->
-        val m = item as? Map<String, Any?> ?: return@mapNotNull null
-        val fp = asJsonString(m["fingerprint"])
-        if (fp.isBlank()) return@mapNotNull null
-        HostTrustedClient(
-          fingerprint = fp,
-          shortFingerprint = asJsonString(m["shortFingerprint"]),
-          name = asJsonString(m["name"]),
-          deviceType = asJsonString(m["deviceType"]),
-          effectiveDeviceType = asJsonString(m["effectiveDeviceType"]),
-          pairedAtMs = asJsonLong(m["pairedAtMs"]),
-          lastSeenMs = asJsonLong(m["lastSeenMs"]),
-          source = asJsonString(m["source"]),
-          controlDenied = asJsonBool(m["controlDenied"]),
-          idleAccessDenied = asJsonBool(m["controlDenied"]) || asJsonBool(m["idleAccessDenied"]),
-          idleTerminalAllowed = !asJsonBool(m["controlDenied"]) && asJsonBool(m["idleTerminalAllowed"]),
-          peerHostFingerprint = asJsonString(m["peerHostFingerprint"]).trim(),
-          punchStrength = asJsonString(m["punchStrength"]).trim(),
-          punchStrengthUpdatedAtMs = asJsonLong(m["punchStrengthUpdatedAtMs"]),
-        )
-      }
-    }
-
-    @Suppress("UNCHECKED_CAST")
     internal fun parseTerminalSessionInfoMap(raw: Any?): RemoteTerminalSessionInfo? {
       val m = raw as? Map<String, Any?> ?: return null
       val sid = asJsonString(m["sessionId"]).trim()
@@ -3035,128 +2188,6 @@ class TunnelClientManager(
     }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun parseHostPendingUnpairs(raw: Any?): List<HostPendingUnpair> {
-      val list = raw as? List<*> ?: return emptyList()
-      return list.mapNotNull { item ->
-        val m = item as? Map<String, Any?> ?: return@mapNotNull null
-        val cliFp = asJsonString(m["clientFingerprint"]).trim()
-        val hostFp = asJsonString(m["hostFingerprint"]).trim()
-        if (cliFp.isEmpty() && hostFp.isEmpty()) return@mapNotNull null
-        HostPendingUnpair(
-          clientFingerprint = cliFp,
-          hostFingerprint = hostFp,
-          deviceName = asJsonString(m["deviceName"]).trim(),
-          unpairedAtMs = asJsonLong(m["unpairedAtMs"]).coerceAtLeast(0L),
-        )
-      }
-    }
-
-    fun parseHostStatusResponse(rawJson: String): Result<HostStatusSnapshot> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(rawObjError(obj, "被控端状态异常"))
-      }
-      HostStatusSnapshot(
-        running = asJsonBool(obj["running"]),
-        room = asJsonString(obj["room"]),
-        hostName = asJsonString(obj["hostName"]),
-        fingerprint = asJsonString(obj["fingerprint"]),
-        localPort = asJsonInt(obj["localPort"]),
-        localPort6 = asJsonInt(obj["localPort6"]),
-        lanPairPort = asJsonInt(obj["lanPairPort"]),
-        controllers = parseRemoteControllerList(obj["controllers"]),
-        activeServiceConnCount = asJsonInt(obj["activeServiceConnCount"]).coerceAtLeast(0),
-        pairing = parseHostPairingStatus(obj["pairing"]),
-        trustedClients = parseHostTrustedClients(obj["trustedClients"]),
-        pendingUnpairs = parseHostPendingUnpairs(obj["pendingUnpairs"]),
-        error = asJsonString(obj["error"]),
-      )
-    }
-
-    private fun rawObjError(obj: Map<String, Any?>, fallback: String): String =
-      asJsonString(obj["error"]).ifBlank { fallback }
-
-    fun parseHostPairingResponse(rawJson: String, fallbackErr: String): Result<HostPairingStatus> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { fallbackErr })
-      }
-      parseHostPairingStatus(obj["pairing"]) ?: throw IllegalStateException("未返回配对状态")
-    }
-
-    fun parseHostClientActionResponse(rawJson: String, fallbackErr: String): Result<HostClientActionResult> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { fallbackErr })
-      }
-      HostClientActionResult(
-        changed = asJsonBool(obj["changed"]),
-        trustedClients = parseHostTrustedClients(obj["trustedClients"]),
-        pendingUnpairs = parseHostPendingUnpairs(obj["pendingUnpairs"]),
-      )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    fun parseHostStreamConsentPollResponse(rawJson: String): Result<HostStreamConsentEvent?> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { "轮询屏幕共享请求失败" })
-      }
-      if (!asJsonBool(obj["hasEvent"])) {
-        return@runCatching null
-      }
-      val ev = obj["event"] as? Map<String, Any?> ?: return@runCatching null
-      HostStreamConsentEvent(
-        type = asJsonString(ev["type"]),
-        reqId = asJsonLong(ev["reqId"]),
-        clientFp = asJsonString(ev["clientFp"]),
-        clientName = asJsonString(ev["clientName"]),
-        deviceType = asJsonString(ev["deviceType"]),
-        timeoutSec = asJsonInt(ev["timeoutSec"]).takeIf { it > 0 } ?: 45,
-        reason = asJsonString(ev["reason"]),
-      )
-    }
-
-    fun parseHostStreamConsentRespondResponse(rawJson: String): Result<Boolean> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { "响应屏幕共享请求失败" })
-      }
-      asJsonBool(obj["resolved"])
-    }
-
-    fun generateRandomHostTokenHex(): String {
-      val bytes = ByteArray(16)
-      SecureRandom().nextBytes(bytes)
-      return bytes.joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xFF) }
-    }
-
-    fun buildHostConfigSaveJson(
-      stateDir: String,
-      hostName: String,
-      room: String,
-      token: String,
-    ): String = buildString {
-      append('{')
-      append("\"stateDir\":").append(quoteJson(stateDir.trim())).append(',')
-      append("\"hostName\":").append(quoteJson(hostName.trim())).append(',')
-      append("\"room\":").append(quoteJson(room.trim())).append(',')
-      append("\"token\":").append(quoteJson(token.trim()))
-      append('}')
-    }
-
-    fun parseHostConfigResponse(rawJson: String, fallbackErr: String): Result<HostIdentityConfig> = runCatching {
-      val obj = parseJsonObject(rawJson)
-      if (!asJsonBool(obj["ok"])) {
-        throw IllegalStateException(asJsonString(obj["error"]).ifBlank { fallbackErr })
-      }
-      HostIdentityConfig(
-        fingerprint = asJsonString(obj["fingerprint"]).trim(),
-        room = asJsonString(obj["room"]).trim(),
-        token = asJsonString(obj["token"]).trim(),
-      )
-    }
-
     internal fun ensureFileOpSucceeded(obj: Map<String, Any?>) {
       if (asJsonBool(obj["ok"])) return
       val errMsg = asJsonString(obj["error"]).trim()

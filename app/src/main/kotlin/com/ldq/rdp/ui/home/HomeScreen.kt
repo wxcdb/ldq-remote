@@ -105,11 +105,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.freerdp.freerdpcore.services.LibFreeRDP
 import com.ldq.rdp.BuildConfig
 import com.ldq.rdp.data.ProfileRepository
-import com.ldq.rdp.host.AndroidHostCoordinator
-import com.ldq.rdp.host.AndroidHostPreferences
-import com.ldq.rdp.host.AndroidHostTunnelController
-import com.ldq.rdp.host.AndroidHostUiState
-import com.ldq.rdp.host.buildUnifiedAndroidDevices
 import com.ldq.rdp.input.RdpAccessibilityService
 import com.ldq.rdp.update.AndroidUpdateInfo
 import com.ldq.rdp.update.AppUpdateRepository
@@ -147,7 +142,6 @@ import com.ldq.rdp.rdp.formatRouteAddrForDisplay
 import com.ldq.rdp.rdp.formatRouteNodeDisplay
 import com.ldq.rdp.tunnel.ExtendStandbyCoordinator
 import com.ldq.rdp.tunnel.HostProbeStatus
-import com.ldq.rdp.tunnel.HostTrustedClient
 import com.ldq.rdp.tunnel.RemoteControllerInfo
 import com.ldq.rdp.tunnel.StandalonePortForwardManager
 import com.ldq.rdp.tunnel.StandalonePortForwardSessionUi
@@ -218,8 +212,6 @@ private fun formatPeerUnpairedToast(names: List<String>): String {
 @Composable
 fun HomeScreen(
   modifier: Modifier = Modifier,
-  initialOpenAndroidHost: Boolean = false,
-  onConsumeOpenAndroidHost: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val configuration = LocalConfiguration.current
@@ -238,15 +230,6 @@ fun HomeScreen(
   var multiControlEnabled by remember {
     mutableStateOf(RdpAccessibilityService.isSamsungMultiControlEnabled(context))
   }
-  var overlayEnabled by remember {
-    mutableStateOf(Settings.canDrawOverlays(context))
-  }
-  var overlayDiscoveryEnabled by remember {
-    mutableStateOf(repository.isOverlayDiscoveryEnabled())
-  }
-  var meteredMode by remember {
-    mutableStateOf(repository.getMeteredMode())
-  }
   var editingDetailSection by rememberSaveable { mutableStateOf<ProfileSettingsSection?>(null) }
   var detailProfileId by rememberSaveable { mutableStateOf<String?>(null) }
   var portForwardProfileId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -260,7 +243,6 @@ fun HomeScreen(
   var onlineOnlyFilter by rememberSaveable { mutableStateOf(false) }
   var onlineGroupCollapsed by rememberSaveable { mutableStateOf(false) }
   var offlineGroupCollapsed by rememberSaveable { mutableStateOf(false) }
-  var scrollSettingsToHostOnOpen by rememberSaveable { mutableStateOf(false) }
   var startSettingsWithAddDraft by rememberSaveable { mutableStateOf(false) }
   val detailProfile = detailProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
   val portForwardProfile = portForwardProfileId?.let { id -> profiles.firstOrNull { it.id == id } }
@@ -320,28 +302,7 @@ fun HomeScreen(
   val hasActiveSession = activeSessions.isNotEmpty()
   val standalonePortForwards by StandalonePortForwardManager.orderedSessions.collectAsStateWithLifecycle()
   val standalonePortForwardMap by StandalonePortForwardManager.sessions.collectAsStateWithLifecycle()
-  val androidHostState by AndroidHostCoordinator.uiState.collectAsStateWithLifecycle()
-  val hostSettingsState by AndroidHostCoordinator.settings.collectAsStateWithLifecycle()
-  val hostProfileSyncSeq by AndroidHostCoordinator.profileSyncSeq.collectAsStateWithLifecycle()
   val prewarmReadySeq by com.ldq.rdp.tunnel.IdleTunnelPrewarmer.readySeq.collectAsStateWithLifecycle()
-  val unifiedVm = remember(
-    profiles,
-    hostStatuses,
-    liveSessionIds,
-    androidHostState.trustedClients,
-  ) {
-    buildUnifiedAndroidDevices(
-      profiles = profiles,
-      hostStatuses = hostStatuses,
-      activeSessionProfileId = activeSessions.firstOrNull()?.sessionId,
-      hasActiveSession = hasActiveSession,
-      trustedClients = androidHostState.trustedClients,
-      activeSessionProfileIds = liveSessionIds,
-    )
-  }
-  val matchedClientByProfileId = remember(unifiedVm) {
-    unifiedVm.devices.mapNotNull { item -> item.matchedClient?.let { item.profile.id to it } }.toMap()
-  }
 
   fun persistRequireAuthImmediately(targetId: String, enabled: Boolean) {
     val updated = profiles.map { if (it.id == targetId) it.copy(requireAuthBeforeConnect = enabled) else it }
@@ -433,7 +394,6 @@ fun HomeScreen(
       target
     }
     val hasOverlay = Settings.canDrawOverlays(context)
-    overlayEnabled = hasOverlay
     val defaultOpenInPopup = FloatingWindowGeometry.shouldDefaultOpenAndroidInPopup(
       isAndroidHost = launchTarget.isAndroidHost,
       smallestScreenWidthDp = configuration.smallestScreenWidthDp,
@@ -484,15 +444,6 @@ fun HomeScreen(
         RemoteSessionActivity.createIntent(context, launchTarget.id),
         RemoteSessionActivity.createSmoothTransitionBundle(context),
       )
-    }
-  }
-
-  LaunchedEffect(initialOpenAndroidHost) {
-    if (initialOpenAndroidHost) {
-      startSettingsWithAddDraft = false
-      scrollSettingsToHostOnOpen = true
-      showSettingsScreen = true
-      onConsumeOpenAndroidHost()
     }
   }
 
@@ -629,11 +580,6 @@ fun HomeScreen(
             for (removed in removedProfiles) {
               RemoteSessionCoordinator.disconnectAndClose(context, removed.id)
               com.ldq.rdp.tunnel.IdleTunnelPrewarmer.onRoomInvalidated(removed.tunnelRoom, removed.id)
-              val cliFp = matchedClientByProfileId[removed.id]?.fingerprint?.trim().orEmpty()
-                .ifBlank { removed.peerClientFingerprint.trim() }
-              if (cliFp.isNotBlank()) {
-                AndroidHostCoordinator.unpinTrustedClient(cliFp, passive = true, context = context)
-              }
             }
             profiles = profiles.filterNot { it.id in removedIds }
             hostStatuses = hostStatuses - removedIds
@@ -902,25 +848,15 @@ fun HomeScreen(
     freeP2PSyncStatus = null
     freeP2PSyncIsError = false
     coroutineScope.launch {
-      val curHostRelayIds = AndroidHostCoordinator.settings.value.relayPoolIds
       val res = withContext(Dispatchers.IO) {
         repository.syncFreeP2PNodes(
           mirrorPrefix = updateMirrorPrefix,
-          currentHostRelayIds = curHostRelayIds,
-          autoMountHostIfEmpty = true,
           markAutoBootstrapDone = true,
         )
       }
       res.onSuccess { outcome ->
         relayPoolState = outcome.poolState
         profiles = outcome.profiles
-        if (outcome.hostRelayPoolChanged || outcome.added > 0 || outcome.updated > 0 || outcome.removed > 0) {
-          AndroidHostCoordinator.applySyncedHostRelayPoolIds(
-            context = context,
-            syncedHostIds = outcome.hostRelayPoolIds,
-            forceReloadRelays = outcome.added > 0 || outcome.updated > 0 || outcome.removed > 0,
-          )
-        }
         com.ldq.rdp.update.FreeP2PAutoSyncCoordinator.markSynced()
         freeP2PSyncIsError = false
         freeP2PSyncStatus = outcome.message
@@ -947,13 +883,9 @@ fun HomeScreen(
         val stillHasFree = withContext(Dispatchers.IO) { repository.hasFreeP2PRelayNodes() }
         if (!stillHasFree) break
         if (!com.ldq.rdp.update.FreeP2PAutoSyncCoordinator.shouldRunAutoSync()) continue
-        val curHostRelayIds = AndroidHostCoordinator.settings.value.relayPoolIds
-        val allowAutoMount = !AndroidHostPreferences.isHostRelayUserModified(context)
         val res = withContext(Dispatchers.IO) {
           repository.syncFreeP2PNodes(
             mirrorPrefix = updateMirrorPrefix,
-            currentHostRelayIds = curHostRelayIds,
-            autoMountHostIfEmpty = allowAutoMount,
             markAutoBootstrapDone = true,
           )
         }
@@ -961,14 +893,6 @@ fun HomeScreen(
           com.ldq.rdp.update.FreeP2PAutoSyncCoordinator.markSynced()
           relayPoolState = outcome.poolState
           profiles = outcome.profiles
-          val relaysMutated = outcome.added > 0 || outcome.updated > 0 || outcome.removed > 0
-          if (outcome.hostRelayPoolChanged || relaysMutated) {
-            AndroidHostCoordinator.applySyncedHostRelayPoolIds(
-              context = context,
-              syncedHostIds = outcome.hostRelayPoolIds,
-              forceReloadRelays = relaysMutated,
-            )
-          }
           if (outcome.profilesChanged) {
             triggerProbeAndWallpaperSync(outcome.profiles, forceImmediate = true)
           }
@@ -1033,13 +957,11 @@ fun HomeScreen(
   }
 
   LaunchedEffect(Unit) {
-    AndroidHostCoordinator.initialize(context)
     if (updateRepo.shouldAutoCheck()) {
       performUpdateCheck(manual = false)
     }
-    val curHostRelayIds = AndroidHostCoordinator.settings.value.relayPoolIds
     val needsAutoBootstrap = withContext(Dispatchers.IO) {
-      repository.prepareAutoBootstrapFreeP2P(curHostRelayIds)
+      repository.prepareAutoBootstrapFreeP2P()
     }
     val needsPresetBackfill = !needsAutoBootstrap && withContext(Dispatchers.IO) {
       repository.needsFreeP2PPresetBackfill()
@@ -1048,38 +970,18 @@ fun HomeScreen(
       val res = withContext(Dispatchers.IO) {
         repository.syncFreeP2PNodes(
           mirrorPrefix = updateMirrorPrefix,
-          currentHostRelayIds = curHostRelayIds,
-          autoMountHostIfEmpty = needsAutoBootstrap,
           markAutoBootstrapDone = true,
         )
       }
       res.onSuccess { outcome ->
         relayPoolState = outcome.poolState
         profiles = outcome.profiles
-        if (outcome.hostRelayPoolChanged) {
-          AndroidHostCoordinator.applySyncedHostRelayPoolIds(context, outcome.hostRelayPoolIds)
-        }
         if (outcome.profilesChanged) {
           triggerProbeAndWallpaperSync(outcome.profiles, forceImmediate = true)
         }
       }.onFailure { err ->
         Log.i("HomeScreen", "auto bootstrap/backfill free P2P nodes deferred: ${err.message}")
       }
-    }
-  }
-
-  // 节点模型统一：defaultPairIds 即「已启用节点」，同时驱动新设备配对默认与本机被控挂载。
-  LaunchedEffect(relayPoolState.entries, relayPoolState.defaultPairIds, hostSettingsState.relayPoolIds) {
-    val entries = relayPoolState.entries
-    val validEnabled = filterValidRelayPoolIds(relayPoolState.defaultPairIds, entries)
-    val hostIds = hostSettingsState.relayPoolIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    if (validEnabled == hostIds) return@LaunchedEffect
-    if (validEnabled.isEmpty() && hostIds.isNotEmpty()) {
-      // 旧版本只在被控挂载里选过节点：迁移为统一的启用集合。
-      val migrated = filterValidRelayPoolIds(hostIds, entries)
-      relayPoolState = withContext(Dispatchers.IO) { repository.saveDefaultPairRelayIds(migrated) }
-    } else {
-      AndroidHostCoordinator.applySyncedHostRelayPoolIds(context, validEnabled)
     }
   }
 
@@ -1099,42 +1001,8 @@ fun HomeScreen(
     }
   }
 
-  LaunchedEffect(hostProfileSyncSeq) {
-    if (hostProfileSyncSeq > 0L) {
-      val reloaded = repository.loadProfiles()
-      profiles = reloaded
-      val validReloadedIds = reloaded.map { it.id }.toSet()
-      if (detailProfileId != null && detailProfileId !in validReloadedIds) {
-        editingDetailSection = null
-        kickFeedbackMessage = null
-        kickFeedbackIsError = false
-        detailProfileId = null
-      }
-      if (standaloneFileTransferProfileId != null && standaloneFileTransferProfileId !in validReloadedIds) {
-        standaloneFileTransferProfileId = null
-      }
-      if (standaloneTerminalProfileId != null && standaloneTerminalProfileId !in validReloadedIds) {
-        standaloneTerminalProfileId = null
-      }
-      if (pendingTakeoverProfile != null && pendingTakeoverProfile?.id !in validReloadedIds) {
-        pendingTakeoverProfile = null
-        pendingTakeoverControllers = emptyList()
-      }
-      relayPoolState = repository.loadRelayPoolState()
-      hostStatuses = repository.loadCachedHostStatuses(validReloadedIds, localFingerprint)
-      coroutineScope.launch { reloadCachedWallpapers(reloaded) }
-      triggerProbeAndWallpaperSync(reloaded, forceImmediate = true)
-    }
-  }
-
   LaunchedEffect(prewarmReadySeq, standaloneFileTransferProfileId, portForwardProfileId, liveSessionIds) {
     syncReadySharedRoomStatuses()
-  }
-
-  LaunchedEffect(Unit) {
-    AndroidHostCoordinator.peerUnpairedEvents.collect { names ->
-      Toast.makeText(context, formatPeerUnpairedToast(names), Toast.LENGTH_LONG).show()
-    }
   }
 
   LaunchedEffect(pairingSuccessMessage) {
@@ -1167,11 +1035,7 @@ fun HomeScreen(
       if (event == Lifecycle.Event.ON_RESUME) {
         accessibilityEnabled = RdpAccessibilityService.isServiceEnabled(context)
         multiControlEnabled = RdpAccessibilityService.isSamsungMultiControlEnabled(context)
-        overlayEnabled = Settings.canDrawOverlays(context)
         canInstallApks = AppUpdateRepository.canRequestPackageInstalls(context)
-        AndroidHostCoordinator.refreshCapabilities(context)
-        AndroidHostCoordinator.refreshTrustedClients(context)
-        AndroidHostCoordinator.syncStandbyOnForeground(context)
         relayPoolState = repository.loadRelayPoolState()
         val reloaded = repository.loadProfiles()
         profiles = reloaded
@@ -1197,9 +1061,7 @@ fun HomeScreen(
 
   val notificationPermLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
-  ) { _ ->
-    AndroidHostCoordinator.onNotificationPermissionResult(context)
-  }
+  ) { _ -> Unit }
 
   LaunchedEffect(prewarmReadySeq, standaloneFileTransferProfileId, portForwardProfileId, liveSessionIds) {
     syncReadySharedRoomStatuses()
@@ -1212,19 +1074,6 @@ fun HomeScreen(
       hostStatuses = hostStatuses,
       liveSessionIds = liveSessionIds,
     )
-  }
-
-  LaunchedEffect(Unit) {
-    if (
-      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      AndroidHostCoordinator.needsPostNotificationsRuntimePermission(context) &&
-      !AndroidHostPreferences.hasPromptedNotificationPermission(context)
-    ) {
-      AndroidHostPreferences.markNotificationPermissionPrompted(context, true)
-      runCatching {
-        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-      }
-    }
   }
 
   val openAccessibilitySettings = {
@@ -1242,27 +1091,12 @@ fun HomeScreen(
     }.onFailure { openAccessibilitySettings() }
     Unit
   }
-  val openOverlaySettings = {
-    runCatching {
-      context.startActivity(
-        Intent(
-          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-          Uri.parse("package:${context.packageName}"),
-        )
-      )
-    }
-    Unit
-  }
-
   val applyEnabledRelayIds: (List<String>) -> Unit = { nextIds ->
     relayPoolState = repository.saveDefaultPairRelayIds(nextIds)
-    AndroidHostPreferences.markHostRelayUserModified(context, true)
-    AndroidHostCoordinator.applySyncedHostRelayPoolIds(context, relayPoolState.defaultPairIds)
   }
   val deleteRelayNode: (String) -> Unit = { id ->
     runCatching {
       val (nextPool, nextProfiles) = repository.deleteRelayPoolEntry(id)
-      AndroidHostCoordinator.pruneDeletedHostRelayId(context, id)
       relayPoolState = nextPool
       profiles = nextProfiles
       triggerProbeAndWallpaperSync(nextProfiles, forceImmediate = true)
@@ -1313,13 +1147,7 @@ fun HomeScreen(
   } else if (showSettingsScreen) {
     SettingsScreen(
       relayPool = relayPoolState.entries,
-      profiles = profiles,
-      accessibilityEnabled = accessibilityEnabled,
-      multiControlEnabled = multiControlEnabled,
-      overlayEnabled = overlayEnabled,
       startWithAddRelayDraft = startSettingsWithAddDraft,
-      scrollToHostOnOpen = scrollSettingsToHostOnOpen,
-      onConsumeScrollToHost = { scrollSettingsToHostOnOpen = false },
       updateInfo = updateInfo,
       updateChecking = updateChecking,
       updateDownloading = updateDownloading,
@@ -1358,13 +1186,9 @@ fun HomeScreen(
         deleteRelayNode(id)
         Result.success(Unit)
       },
-      onOpenAccessibilitySettings = openAccessibilitySettings,
-      onOpenAppDetailsSettings = openAppDetailsSettings,
-      onOpenOverlaySettings = openOverlaySettings,
       onManualAddHost = {
         showSettingsScreen = false
         startSettingsWithAddDraft = false
-        scrollSettingsToHostOnOpen = false
         showAddDialog = true
       },
       defaultPairRelayIds = relayPoolState.defaultPairIds,
@@ -1375,42 +1199,15 @@ fun HomeScreen(
         val updated = repository.upsertPairedProfile(result)
         relayPoolState = repository.loadRelayPoolState()
         profiles = updated
-        AndroidHostCoordinator.refreshTrustedClients(context)
-        AndroidHostCoordinator.syncStandbyOnForeground(context)
         showSettingsScreen = false
         startSettingsWithAddDraft = false
-        scrollSettingsToHostOnOpen = false
         pairingSuccessMessage = "已成功添加「${result.hostName.ifBlank { if (result.hostOs == "darwin") "Mac 主机" else if (result.hostOs == "android") "Android 设备" else "Windows 主机" }}」，点击设备卡片即可开始连接"
         coroutineScope.launch { reloadCachedWallpapers(updated) }
         triggerProbeAndWallpaperSync(updated, forceImmediate = true)
       },
-      onInboundPaired = {
-        val reloaded = repository.loadProfiles()
-        profiles = reloaded
-        relayPoolState = repository.loadRelayPoolState()
-        AndroidHostCoordinator.refreshTrustedClients(context)
-        showSettingsScreen = false
-        startSettingsWithAddDraft = false
-        scrollSettingsToHostOnOpen = false
-        pairingSuccessMessage = "已完成双向配对，对方设备已自动添加到设备列表"
-        coroutineScope.launch { reloadCachedWallpapers(reloaded) }
-        triggerProbeAndWallpaperSync(reloaded, forceImmediate = true)
-      },
-      overlayDiscoveryEnabled = overlayDiscoveryEnabled,
-      onToggleOverlayDiscovery = { enabled ->
-        overlayDiscoveryEnabled = enabled
-        repository.setOverlayDiscoveryEnabled(enabled)
-        triggerProbeAndWallpaperSync(profiles, forceImmediate = true)
-      },
-      meteredMode = meteredMode,
-      onChangeMeteredMode = { mode ->
-        meteredMode = mode
-        repository.setMeteredMode(mode)
-      },
       onBack = {
         showSettingsScreen = false
         startSettingsWithAddDraft = false
-        scrollSettingsToHostOnOpen = false
         if (!freeP2PSyncIsError) {
           freeP2PSyncStatus = null
         }
@@ -1516,7 +1313,6 @@ fun HomeScreen(
               .clip(CircleShape)
               .iosClickable {
                 startSettingsWithAddDraft = false
-                scrollSettingsToHostOnOpen = false
                 showSettingsScreen = true
               },
             contentAlignment = Alignment.Center,
@@ -1554,7 +1350,6 @@ fun HomeScreen(
       val performPullRefresh = {
         val reloaded = repository.loadProfiles()
         profiles = reloaded
-        AndroidHostCoordinator.refreshTrustedClients(context)
         coroutineScope.launch { reloadCachedWallpapers(reloaded) }
         triggerProbeAndWallpaperSync(reloaded, forceImmediate = true, userPullRefresh = true)
       }
@@ -1596,7 +1391,6 @@ fun HomeScreen(
           }
         }
 
-        val showControlledCard = shouldShowLocalControlledHomeCard(androidHostState)
         val showActiveRemoteCard = activeSessions.isNotEmpty()
 
         LazyColumn(
@@ -1604,24 +1398,6 @@ fun HomeScreen(
           modifier = Modifier.fillMaxSize(),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          if (showControlledCard) {
-            item(key = "local-controlled-card") {
-              LocalControlledHomeCard(
-                hostState = androidHostState,
-                localFingerprint = localFingerprint,
-                compactLayout = compactLayout,
-                onKickController = { sessionId -> AndroidHostCoordinator.kickController(sessionId) },
-                onKickAll = { AndroidHostCoordinator.kickController("*") },
-                onStopHost = { AndroidHostCoordinator.stopHost(context) },
-                onOpenHostSettings = {
-                  startSettingsWithAddDraft = false
-                  scrollSettingsToHostOnOpen = true
-                  showSettingsScreen = true
-                },
-              )
-            }
-          }
-
           if (showActiveRemoteCard) {
             item(key = "active-remote-card") {
               ActiveRemoteSessionsCard(
@@ -1694,7 +1470,7 @@ fun HomeScreen(
             }
           }
 
-          if (profiles.isEmpty() && unifiedVm.legacyTrustedClients.isEmpty()) {
+          if (profiles.isEmpty()) {
             item(key = "empty-state") {
               IosEmptyState(
                 title = "还没有设备",
@@ -1702,8 +1478,7 @@ fun HomeScreen(
                 actionText = "添加设备",
                 onAction = {
                   startSettingsWithAddDraft = false
-                  scrollSettingsToHostOnOpen = false
-                  showSettingsScreen = true
+                    showSettingsScreen = true
                 },
               )
             }
@@ -1762,112 +1537,6 @@ fun HomeScreen(
               }
             }
 
-            if (unifiedVm.legacyTrustedClients.isNotEmpty()) {
-              item(key = "hdr-legacy-clients") {
-                Column(
-                  modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
-                  verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                  Text(
-                    text = "旧版被控列表 ${unifiedVm.legacyTrustedClients.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextMuted,
-                  )
-                  Text(
-                    text = "更新版本并重新配对后将移动至上方统一设备列表",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                  )
-                }
-              }
-              items(unifiedVm.legacyTrustedClients, key = { "legacy-${it.fingerprint}" }) { client ->
-                Surface(
-                  modifier = Modifier.fillMaxWidth(),
-                  shape = RoundedCornerShape(12.dp),
-                  color = SurfaceBase,
-                  border = BorderStroke(1.dp, HairlineBorder),
-                ) {
-                  Column(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                  ) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      Column(
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                      ) {
-                        Row(
-                          verticalAlignment = Alignment.CenterVertically,
-                          horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                          Text(
-                            text = client.name.ifBlank {
-                              client.shortFingerprint.ifBlank { TunnelClientManager.shortFingerprint(client.fingerprint) }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                          )
-                        }
-                        Text(
-                          text = client.shortFingerprint.ifBlank {
-                            TunnelClientManager.shortFingerprint(client.fingerprint)
-                          },
-                          style = MaterialTheme.typography.labelSmall,
-                          fontFamily = FontFamily.Monospace,
-                          color = TextMuted,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      }
-                      OutlinedButton(
-                        onClick = { AndroidHostCoordinator.unpinTrustedClient(client.fingerprint) },
-                        modifier = Modifier.height(30.dp),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.45f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                      ) {
-                        Text(
-                          text = "移除",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = StatusDanger,
-                          maxLines = 1,
-                          softWrap = false,
-                        )
-                      }
-                    }
-                    HorizontalDivider(color = HairlineBorder.copy(alpha = 0.55f))
-                    MinimalSwitchRow(
-                      title = "允许控制本机",
-                      checked = !client.controlDenied,
-                      onCheckedChange = { allowed ->
-                        AndroidHostCoordinator.setClientControlAllowed(context, client.fingerprint, allowed)
-                      },
-                    )
-                    if (!client.controlDenied) {
-                      HorizontalDivider(color = HairlineBorder.copy(alpha = 0.55f))
-                      MinimalSwitchRow(
-                        title = "允许未远控本机时查看文件或转发端口",
-                        checked = !client.idleAccessDenied,
-                        onCheckedChange = { allowed ->
-                          AndroidHostCoordinator.setClientIdleAccessAllowed(context, client.fingerprint, allowed)
-                        },
-                      )
-                    }
-                  }
-                }
-              }
-            }
           }
         }
       }
@@ -1885,7 +1554,6 @@ fun HomeScreen(
             1 -> showRelayPoolPage = true
             2 -> {
               startSettingsWithAddDraft = false
-              scrollSettingsToHostOnOpen = false
               showSettingsScreen = true
             }
           }
@@ -1959,7 +1627,6 @@ fun HomeScreen(
     val currentStatus = hostStatuses[currentDetail.id]
     val peerControlDenied = !isLive && currentStatus?.online == true && currentStatus.controlDenied
     val peerIdleAccessDenied = !isLive && currentStatus?.online == true && (currentStatus.controlDenied || currentStatus.idleAccessDenied)
-    val matchedClient = matchedClientByProfileId[currentDetail.id]
     val launchDetailSession = {
       launchSessionForProfile(currentDetail, isAlreadyLive = isLive) {
         editingDetailSection = null
@@ -1978,19 +1645,6 @@ fun HomeScreen(
       kickFeedbackIsError = kickFeedbackIsError,
       wallpaperBitmap = wallpapers[currentDetail.id],
       wallpaperError = wallpaperErrors[currentDetail.id],
-      matchedClient = matchedClient,
-      onToggleAllowControlMe = matchedClient?.let { cli ->
-        { allowed ->
-          AndroidHostCoordinator.setClientControlAllowed(context, cli.fingerprint, allowed)
-        }
-      },
-      onToggleAllowIdleAccessMe = matchedClient?.let { cli ->
-        { allowed ->
-          AndroidHostCoordinator.setClientIdleAccessAllowed(context, cli.fingerprint, allowed)
-        }
-      },
-      // Android does not currently support controlled-side terminal hosting.
-      onToggleAllowIdleTerminalMe = null,
       onBack = closeDetailPage,
 
       onConnect = {
@@ -2014,7 +1668,7 @@ fun HomeScreen(
       onKickController = { sessionId ->
         if (peerControlDenied) {
           kickFeedbackIsError = true
-          kickFeedbackMessage = "对方未允许控制本机"
+          kickFeedbackMessage = "对方未允许本机控制"
           return@IosDeviceDetailPage
         }
         if (kickingSessionId == null) {
@@ -2071,7 +1725,7 @@ fun HomeScreen(
         when {
           !isTermSupportedTarget -> Toast.makeText(context, "远程终端当前仅支持 Windows 和 macOS 被控端", Toast.LENGTH_SHORT).show()
           peerControlDenied -> Toast.makeText(context, "对方未允许控制，无法打开终端", Toast.LENGTH_SHORT).show()
-          !idleTerminalAllowed -> Toast.makeText(context, "对方未开启“允许未远控本机时使用终端”", Toast.LENGTH_SHORT).show()
+          !idleTerminalAllowed -> Toast.makeText(context, "对方未开启“允许未远控时使用终端”", Toast.LENGTH_SHORT).show()
           !canOpenStandaloneFileTransfer(currentDetail) -> Toast.makeText(context, "IP 直连模式不支持远程终端", Toast.LENGTH_SHORT).show()
           else -> {
             runWithConnectAuthIfNeeded(
@@ -2104,14 +1758,7 @@ fun HomeScreen(
       },
       onDelete = {
         val targetProfile = currentDetail
-        val matchedCliFp = matchedClient?.fingerprint?.trim().orEmpty()
-          .ifBlank { targetProfile.peerClientFingerprint.trim() }
-        val matchedPairedAtMs = matchedClient?.pairedAtMs ?: 0L
-        val unpairedAtMs = maxOf(
-          System.currentTimeMillis(),
-          if (matchedPairedAtMs > 0L) matchedPairedAtMs + 1L else 0L,
-        )
-        val cachedLocalHostFp = androidHostState.fingerprint.trim()
+        val unpairedAtMs = System.currentTimeMillis()
 
         RemoteSessionCoordinator.disconnectAndClose(context, targetProfile.id)
         StandalonePortForwardManager.stop(context, targetProfile.id)
@@ -2138,21 +1785,12 @@ fun HomeScreen(
           targetProfile.tunnelToken.isNotBlank()
         ) {
           coroutineScope.launch(Dispatchers.IO) {
-            val mgr = TunnelClientManager()
-            val resolvedLocalHostFp = cachedLocalHostFp.ifBlank {
-              val hostDir = AndroidHostTunnelController.resolveHostStateDirPath(context)
-              if (hostDir.isNotBlank()) mgr.getHostConfig(hostDir, "").getOrNull()?.fingerprint.orEmpty() else ""
-            }
-            mgr.unpairRemotePeer(
+            TunnelClientManager().unpairRemotePeer(
               profile = targetProfile,
               identityDir = tunnelIdentityDir,
-              localHostFingerprint = resolvedLocalHostFp,
               unpairedAtMs = unpairedAtMs,
             )
           }
-        }
-        if (matchedCliFp.isNotBlank()) {
-          AndroidHostCoordinator.unpinTrustedClient(matchedCliFp, passive = false, context = context)
         }
       },
     )
@@ -2224,7 +1862,8 @@ fun HomeScreen(
           ) {
             if (
               Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-              AndroidHostCoordinator.needsPostNotificationsRuntimePermission(context)
+              context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
             ) {
               runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
@@ -2450,219 +2089,6 @@ private fun RemoteControllerRow(
         maxLines = 1,
         softWrap = false,
       )
-    }
-  }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LocalControlledHomeCard(
-  hostState: AndroidHostUiState,
-  localFingerprint: String,
-  compactLayout: Boolean,
-  onKickController: (String) -> Unit,
-  onKickAll: () -> Unit,
-  onStopHost: () -> Unit,
-  onOpenHostSettings: () -> Unit,
-) {
-  val palette = LocalLdqPalette.current
-  val controllers = hostState.controllers
-  var timerNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-  LaunchedEffect(controllers.isNotEmpty()) {
-    if (controllers.isNotEmpty()) {
-      while (true) {
-        timerNowMs = System.currentTimeMillis()
-        delay(1000L)
-      }
-    }
-  }
-
-  Surface(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(12.dp),
-    color = SurfaceBase,
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = if (compactLayout) 12.dp else 14.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        FlowRow(
-          modifier = Modifier.weight(1f).padding(end = 8.dp),
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
-          verticalArrangement = Arrangement.spacedBy(4.dp),
-          itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-          MinimalVectorIcon(
-            glyph = MinimalGlyph.CONTROLLED,
-            tint = palette.controlledAccent,
-            modifier = Modifier.size(16.dp),
-          )
-          Text(
-            text = "本机正在被控",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.controlledAccent,
-            maxLines = 1,
-            softWrap = false,
-          )
-          if (controllers.isNotEmpty()) {
-            MinimalTag(
-              text = "${controllers.size} 台",
-              textColor = palette.controlledAccent,
-              tinted = true,
-            )
-          } else if (hostState.awaitingConsentFrom.isNotBlank()) {
-            MinimalTag(text = "等待确认", textColor = StatusWarning, tinted = true)
-          }
-          if (hostState.autoDegradedFromControl) {
-            MinimalTag(text = "仅共享", textColor = StatusWarning, tinted = true)
-          }
-        }
-        if (controllers.size > 1) {
-          OutlinedButton(
-            onClick = onKickAll,
-            modifier = Modifier.height(28.dp),
-            shape = RoundedCornerShape(50),
-            colors = ButtonDefaults.outlinedButtonColors(
-              containerColor = SurfaceBase,
-              contentColor = StatusDanger,
-            ),
-            border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.45f)),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-          ) {
-            Text(
-              text = "全部断开",
-              style = MaterialTheme.typography.labelSmall,
-              color = StatusDanger,
-              maxLines = 1,
-              softWrap = false,
-            )
-          }
-        }
-      }
-
-      if (hostState.awaitingConsentFrom.isNotBlank()) {
-        Surface(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onOpenHostSettings),
-          shape = RoundedCornerShape(10.dp),
-          color = SurfaceBase,
-          border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f)),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(
-              modifier = Modifier.weight(1f).padding(end = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              StatusDot(color = StatusWarning)
-              Text(
-                text = "${hostState.awaitingConsentFrom} 正在请求查看屏幕，请在系统弹窗确认",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Text(
-              text = "管理 →",
-              style = MaterialTheme.typography.labelSmall,
-              color = palette.controlledBtnText,
-              maxLines = 1,
-              softWrap = false,
-            )
-          }
-        }
-      }
-
-      if (controllers.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          controllers.forEach { ctrl ->
-            Surface(
-              modifier = Modifier.fillMaxWidth(),
-              shape = RoundedCornerShape(10.dp),
-              color = SurfaceBase,
-              border = BorderStroke(1.dp, palette.controlledPanelBorder.copy(alpha = 0.45f)),
-            ) {
-              Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                RemoteControllerRow(
-                  ctrl = ctrl,
-                  localFingerprint = localFingerprint,
-                  timerNowMs = timerNowMs,
-                  kickEnabled = true,
-                  isKicking = false,
-                  dangerOutline = true,
-                  onKick = { onKickController(ctrl.sessionId) },
-                )
-              }
-            }
-          }
-        }
-      } else if (hostState.streaming) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(10.dp),
-          color = SurfaceBase,
-          border = BorderStroke(1.dp, palette.controlledPanelBorder.copy(alpha = 0.45f)),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(
-              modifier = Modifier.weight(1f).padding(end = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              StatusDot(color = StatusSuccess)
-              Text(
-                text = "正在共享本机屏幕 · ${hostState.effectiveMode.label}",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            OutlinedButton(
-              onClick = onStopHost,
-              modifier = Modifier.height(29.dp),
-              shape = RoundedCornerShape(50),
-              colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = SurfaceBase,
-                contentColor = StatusDanger,
-              ),
-              border = BorderStroke(1.dp, StatusDanger.copy(alpha = 0.45f)),
-              contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
-            ) {
-              Text(
-                text = "停止",
-                style = MaterialTheme.typography.labelSmall,
-                color = StatusDanger,
-                maxLines = 1,
-                softWrap = false,
-              )
-            }
-          }
-        }
-      }
     }
   }
 }

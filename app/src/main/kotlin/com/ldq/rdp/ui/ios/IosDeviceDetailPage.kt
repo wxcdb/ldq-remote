@@ -47,7 +47,6 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.ldq.rdp.R
 import com.ldq.rdp.model.ConnectionProfile
-import com.ldq.rdp.tunnel.HostTrustedClient
 import com.ldq.rdp.model.TransportMode
 import com.ldq.rdp.model.normalizeHostOs
 import com.ldq.rdp.tunnel.HostProbeStatus
@@ -81,8 +80,6 @@ internal fun IosDeviceDetailPage(
   kickFeedbackIsError: Boolean,
   wallpaperBitmap: ImageBitmap?,
   wallpaperError: String?,
-  matchedClient: HostTrustedClient? = null,
-  onToggleAllowControlMe: ((Boolean) -> Unit)? = null,
   onBack: () -> Unit,
   onConnect: () -> Unit,
   onKickController: (String) -> Unit,
@@ -91,8 +88,6 @@ internal fun IosDeviceDetailPage(
   onOpenFileTransfer: () -> Unit,
   onDelete: () -> Unit,
   onOpenTerminal: () -> Unit = {},
-  onToggleAllowIdleAccessMe: ((Boolean) -> Unit)? = null,
-  onToggleAllowIdleTerminalMe: ((Boolean) -> Unit)? = null,
   isStandalonePortForwardActive: Boolean = false,
   onOpenPortForward: (() -> Unit)? = null,
 ) {
@@ -467,51 +462,6 @@ internal fun IosDeviceDetailPage(
                 color = if (kickFeedbackIsError) Ios.red() else Ios.green(),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
               )
-            }
-          }
-        }
-      }
-
-      /* ---------------- trust / permission ---------------- */
-      if (matchedClient != null && onToggleAllowControlMe != null) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          IosSectionHeader("权限")
-          IosCard {
-            IosSwitchRow(
-              title = "允许该设备控制本机",
-              subtitle = if (matchedClient.controlDenied) {
-                "已禁止：对方可以看到本机在线，但无法发起远控或文件传输"
-              } else {
-                "已允许：对方可以发起远程控制与文件传输"
-              },
-              checked = !matchedClient.controlDenied,
-              onCheckedChange = onToggleAllowControlMe,
-            )
-            if (!matchedClient.controlDenied && onToggleAllowIdleAccessMe != null) {
-              IosSeparator(startInset = 16.dp)
-              IosSwitchRow(
-                title = "未远控时允许查看文件或转发端口",
-                subtitle = if (matchedClient.idleAccessDenied) {
-                  "已禁止：仅在远控进行中才能访问本机"
-                } else {
-                  "已允许：未远控时也能访问文件与转发端口"
-                },
-                checked = !matchedClient.idleAccessDenied,
-                onCheckedChange = onToggleAllowIdleAccessMe,
-              )
-              if (onToggleAllowIdleTerminalMe != null) {
-                IosSeparator(startInset = 16.dp)
-                IosSwitchRow(
-                  title = "未远控时允许使用远程终端",
-                  subtitle = if (matchedClient.idleTerminalAllowed) {
-                    "已允许：对方可在未远控时打开终端"
-                  } else {
-                    "已禁止：仅在远控进行中才能打开终端"
-                  },
-                  checked = matchedClient.idleTerminalAllowed,
-                  onCheckedChange = onToggleAllowIdleTerminalMe,
-                )
-              }
             }
           }
         }

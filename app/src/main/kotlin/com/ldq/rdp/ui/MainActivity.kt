@@ -17,13 +17,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ldq.rdp.host.AndroidHostCoordinator
 import com.ldq.rdp.model.AndroidDeviceNameResolver
 import com.ldq.rdp.tunnel.AndroidWifiNetworkHelper
 import com.ldq.rdp.ui.home.HomeScreen
@@ -47,8 +44,6 @@ internal object TerminalActivityInputBridge {
 }
 
 class MainActivity : FragmentActivity() {
-  private var openAndroidHostSignal by mutableStateOf(false)
-
   // First enableEdgeToEdge call registers DecorView's permanent onConfigurationChanged hook,
   // so it must resolve dynamically against AppThemePreferences instead of plain system uiMode.
   private val dynamicBarStyle by lazy(LazyThreadSafetyMode.NONE) {
@@ -64,9 +59,6 @@ class MainActivity : FragmentActivity() {
     super.onCreate(savedInstanceState)
     AndroidDeviceNameResolver.warmUp(applicationContext)
     AndroidWifiNetworkHelper.register(this)
-    if (intent?.getBooleanExtra(EXTRA_OPEN_ANDROID_HOST, false) == true) {
-      openAndroidHostSignal = true
-    }
     enableEdgeToEdge(
       statusBarStyle = dynamicBarStyle,
       navigationBarStyle = dynamicBarStyle,
@@ -85,10 +77,7 @@ class MainActivity : FragmentActivity() {
           modifier = Modifier.fillMaxSize(),
           color = MaterialTheme.colorScheme.background,
         ) {
-          HomeScreen(
-            initialOpenAndroidHost = openAndroidHostSignal,
-            onConsumeOpenAndroidHost = { openAndroidHostSignal = false },
-          )
+          HomeScreen()
         }
       }
     }
@@ -97,16 +86,12 @@ class MainActivity : FragmentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    if (intent.getBooleanExtra(EXTRA_OPEN_ANDROID_HOST, false)) {
-      openAndroidHostSignal = true
-    }
     restoreSystemBars()
   }
 
   override fun onResume() {
     super.onResume()
     restoreSystemBars()
-    AndroidHostCoordinator.syncStandbyOnForeground(applicationContext)
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
@@ -173,8 +158,6 @@ class MainActivity : FragmentActivity() {
   }
 
   companion object {
-    const val EXTRA_OPEN_ANDROID_HOST = "extra_open_android_host"
-
     fun createHomeIntent(context: Context): Intent =
       Intent(context, MainActivity::class.java).apply {
         addFlags(

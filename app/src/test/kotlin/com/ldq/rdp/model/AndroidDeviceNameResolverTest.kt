@@ -1,6 +1,6 @@
 package com.ldq.rdp.model
 
-import com.ldq.rdp.host.AndroidHostPreferences
+import com.ldq.rdp.data.AppDevicePreferences
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -196,7 +196,7 @@ class AndroidDeviceNameResolverTest {
   @Test
   fun hostPreferencesUpgradeLegacyModelCodeAndPreserveUserCustomNames() {
     // Legacy auto-saved Build.MODEL upgrades seamlessly when resolved default improves.
-    val upgraded = AndroidHostPreferences.resolveLoadedDeviceName(
+    val upgraded = AppDevicePreferences.resolveLoadedDeviceName(
       savedRaw = "SM-S9080",
       explicitCustomFlag = null,
       resolvedDefault = "Samsung Galaxy S22 Ultra",
@@ -208,7 +208,7 @@ class AndroidDeviceNameResolverTest {
     assertEquals("Samsung Galaxy S22 Ultra", upgraded)
 
     // Legacy custom name manually typed before custom flag existed stays untouched.
-    val preservedLegacyCustom = AndroidHostPreferences.resolveLoadedDeviceName(
+    val preservedLegacyCustom = AppDevicePreferences.resolveLoadedDeviceName(
       savedRaw = "书房测试机",
       explicitCustomFlag = null,
       resolvedDefault = "Samsung Galaxy S22 Ultra",
@@ -220,14 +220,14 @@ class AndroidDeviceNameResolverTest {
     assertEquals("书房测试机", preservedLegacyCustom)
 
     // Saving blank resets custom flag back to auto default; non-default text sets custom flag true.
-    val (clearedName, clearedFlag) = AndroidHostPreferences.resolveSavedDeviceName(
+    val (clearedName, clearedFlag) = AppDevicePreferences.resolveSavedDeviceName(
       rawInput = "   ",
       resolvedDefault = "Samsung Galaxy S22 Ultra",
     )
     assertEquals("Samsung Galaxy S22 Ultra", clearedName)
     assertFalse(clearedFlag)
 
-    val (customName, customFlag) = AndroidHostPreferences.resolveSavedDeviceName(
+    val (customName, customFlag) = AppDevicePreferences.resolveSavedDeviceName(
       rawInput = "我的主力手机",
       resolvedDefault = "Samsung Galaxy S22 Ultra",
     )
